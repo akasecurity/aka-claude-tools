@@ -52,6 +52,7 @@ import { fileURLToPath } from 'url';
 interface HookInput { tool_name?: string; tool_response?: unknown; cwd?: unknown }
 type Core = typeof import('./lib/guard-core.js');
 type RedactValueResult = ReturnType<Core['redactValue']>;
+type Say = (line: string) => void;
 
 const P = 'post-guard: ';
 // Printed exactly once, on the three failures that disable the WHOLE hook (see the file
@@ -247,16 +248,16 @@ function isPluginInstall(): boolean {
   return dirname(fileURLToPath(import.meta.url)).includes('/plugins/');
 }
 
-async function main(): Promise<void> {
+async function main(read: () => string, say: Say, print: Say): Promise<void> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+    parsed = JSON.parse(read());
   } catch {
-    console.error(STDIN_FAIL_MSG);
+    say(STDIN_FAIL_MSG);
     return;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    console.error(STDIN_FAIL_MSG);
+    say(STDIN_FAIL_MSG);
     return;
   }
   const input = parsed as HookInput;
@@ -273,7 +274,7 @@ async function main(): Promise<void> {
       if (typeof core[fn] !== 'function') throw new Error(`guard-core export ${fn} missing`);
     }
   } catch {
-    console.error(CORE_FAIL_MSG);
+    say(CORE_FAIL_MSG);
     return;
   }
 
@@ -329,7 +330,7 @@ async function main(): Promise<void> {
       if (r.count > 0) {
         updatedOutputField = { key: isMcp ? 'updatedMCPToolOutput' : 'updatedToolOutput', value: r.value };
         const msg = `redacted ${r.count} secret value(s) from ${tool} output.`;
-        console.error(P + msg);
+        say(P + msg);
         systemMessageLines.push(P + msg);
         if (appendAudit) {
           try {
@@ -342,7 +343,7 @@ async function main(): Promise<void> {
       }
       if (r.truncatedScan) {
         const msg = 'output too large to scan; passed through unredacted.';
-        console.error(P + msg);
+        say(P + msg);
         systemMessageLines.push(P + msg);
       }
     } catch { /* a redaction failure must never surface anything beyond silence */ }
@@ -355,7 +356,7 @@ async function main(): Promise<void> {
         const notices = core.injectionMarkers(text);
         for (const n of notices) {
           if (!n || typeof n.message !== 'string') continue;
-          console.error(P + n.message);
+          say(P + n.message);
           systemMessageLines.push(P + n.message);
           injectionContextLines.push(n.message);
           if (appendAudit) {
@@ -386,7 +387,7 @@ async function main(): Promise<void> {
         if (injectionContextLines.length > 0) hookSpecificOutput.additionalContext = injectionContextLines.join('\n');
         out.hookSpecificOutput = hookSpecificOutput;
       }
-      console.log(JSON.stringify(out));
+      print(JSON.stringify(out));
     } catch { /* stdout failure: the stderr lines above already fired; stay silent here */ }
   }
 }
@@ -397,11 +398,21 @@ async function main(): Promise<void> {
 // already wrapped in its own try/catch), so this is defense-in-depth, not an expected path
 // — still exactly one stderr line, per the file doc's fail-state contract. Only runs when
 // executed directly, so importing for a test never reads stdin or exits.
-if (import.meta.main) {
+export async function run(read: () => string): Promise<{ code: 0; stderr: string; stdout: string }> {
+  const err: string[] = [];
+  const out: string[] = [];
   try {
-    await main();
+    await main(read, (line) => { err.push(line); }, (line) => { out.push(line); });
   } catch {
-    console.error(UNEXPECTED_FAIL_MSG);
+    err.push(UNEXPECTED_FAIL_MSG);
   }
-  process.exit(0);
+  return { code: 0, stderr: err.map((l) => l + '\n').join(''), stdout: out.map((l) => l + '\n').join('') };
+}
+
+if (import.meta.main) {
+  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // console.* rather than process.*.write: bun flushes them before process.exit, even to a pipe.
+  if (r.stdout) console.log(r.stdout.slice(0, -1));
+  if (r.stderr) console.error(r.stderr.slice(0, -1));
+  process.exit(r.code);
 }

@@ -55,6 +55,7 @@ import { fileURLToPath } from 'url';
 import type { OrgTier, RuleId } from './lib/guard-core.js';
 
 interface HookInput { tool_name?: string; tool_input?: Record<string, unknown> | string; cwd?: unknown }
+type Say = (line: string) => void;
 
 const CORE_MISSING_MSG = 'egress blocked (leak-guard): the guard-core library is missing, unreadable or incompatible, so the egress scan can\'t run — blocking this query as a precaution. Reinstall to restore config/hooks/lib/guard-core.js.';
 
@@ -157,29 +158,30 @@ function isPluginInstall(): boolean {
 }
 
 // guard-core missing, unreadable, incompatible, throwing or malformed: fail closed.
-function coreUnavailable(): never {
-  console.error(CORE_MISSING_MSG);
-  process.exit(2);
+function coreUnavailable(say: Say): never {
+  say(CORE_MISSING_MSG);
+  exit(2);
 }
 
-async function main(): Promise<void> {
+async function main(read: () => string, say: Say): Promise<never> {
   let input: HookInput;
+  let raw: string;
   try {
-    const raw = readFileSync('/dev/stdin', 'utf-8');
-    if (!raw.trim()) process.exit(0);
-    input = JSON.parse(raw);
+    raw = read();
+    input = raw.trim() ? JSON.parse(raw) : (null as unknown as HookInput);
   } catch {
     // Fail open, but loudly. (The bash version's only fail-open was a missing jq; under
     // bun the equivalent is an unparseable hook input.)
-    console.error('warn (leak-guard): could not parse hook input — egress scan SKIPPED this call. If this recurs, the hook may be misconfigured.');
-    process.exit(0);
+    say('warn (leak-guard): could not parse hook input — egress scan SKIPPED this call. If this recurs, the hook may be misconfigured.');
+    exit(0);
   }
+  if (!raw.trim()) exit(0);
 
   // Deliberately no null-guard on the parsed value: a JSON `null` body throws here and
   // is surfaced by the top-level catch, as before.
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   // Web egress tools only — Bash (and everything else) is not this hook's surface.
-  if (!isWebEgressTool(tool)) process.exit(0);
+  if (!isWebEgressTool(tool)) exit(0);
 
   // Scan the same fields the bash version joined: query, url, prompt (drop nulls, space-join).
   const ti = (typeof input.tool_input === 'object' && input.tool_input !== null)
@@ -187,7 +189,7 @@ async function main(): Promise<void> {
   const query = [ti.query, ti.url, ti.prompt]
     .filter((v): v is string => typeof v === 'string')
     .join(' ');
-  if (!query) process.exit(0);
+  if (!query) exit(0);
 
   type Core = typeof import('./lib/guard-core.js');
   let core: Core;
@@ -197,7 +199,7 @@ async function main(): Promise<void> {
       if (typeof core[fn] !== 'function') throw new Error(`guard-core export ${fn} missing`);
     }
   } catch {
-    coreUnavailable();
+    coreUnavailable(say);
   }
 
   // ai-tc detection only ever turns scanning off; if it throws, scan (the safe
@@ -226,13 +228,13 @@ async function main(): Promise<void> {
       throw new Error('malformed guard-core decision');
     }
   } catch {
-    coreUnavailable();
+    coreUnavailable(say);
   }
   for (const n of d.notices as unknown[]) {
     if (!n || typeof n !== 'object') continue;
     const code = (n as { code?: unknown }).code;
     const line = typeof code === 'string' ? NOTICE_MSG[code] : undefined;
-    if (line) console.error(line);
+    if (line) say(line);
   }
 
   // Local security-event audit log (opt-out via ai-tc's presence, see lib/audit.ts).
@@ -264,21 +266,36 @@ async function main(): Promise<void> {
 
   if (d.kind === 'block') {
     const msg = BLOCK_MSG[d.rule] as string | undefined;
-    console.error(msg ?? `egress blocked (leak-guard): ${typeof d.reason === 'string' ? d.reason : 'unrecognised guard-core rule.'}`);
-    process.exit(2);
+    say(msg ?? `egress blocked (leak-guard): ${typeof d.reason === 'string' ? d.reason : 'unrecognised guard-core rule.'}`);
+    exit(2);
   }
-  process.exit(0);
+  exit(0);
 }
 
-// Top-level guard: a deliberate decision exits inside main() (process.exit 0/2); only an
-// UNEXPECTED throw reaches here. Degrade the documented way — loud on stderr, allow
-// (exit 0) — rather than into bun's undefined non-zero exit. Only runs when executed
-// directly, so importing for a test never reads stdin / exits.
-if (import.meta.main) {
-  try {
-    await main();
-  } catch (e) {
-    console.error('warn (leak-guard): unexpected error — egress scan SKIPPED this call (surfaced, not silent). ' + String(e));
-    process.exit(0);
+// A decision ends main() by throwing Exit, so the guard can run in-process (run) as well
+// as a hook script: every exit(0|2) above is a decision, never process.exit.
+class Exit { constructor(readonly code: 0 | 2) {} }
+function exit(code: 0 | 2): never { throw new Exit(code); }
+
+/** Evaluates one PreToolUse hook input, read by `read` (a throw from it is an unparseable input).
+ * Returns the exit code (0 allow, 2 block) and the stderr and stdout text the hook would print.
+ * An UNEXPECTED throw degrades the documented way — loud on stderr, allow (exit 0). Never throws. */
+export async function run(read: () => string): Promise<{ code: 0 | 2; stderr: string; stdout: string }> {
+  const lines: string[] = [];
+  const say: Say = (line) => { lines.push(line); };
+  let code: 0 | 2 = 0;
+  try { await main(read, say); } catch (e) {
+    if (e instanceof Exit) code = e.code;
+    else say('warn (leak-guard): unexpected error — egress scan SKIPPED this call (surfaced, not silent). ' + String(e));
   }
+  return { code, stderr: lines.map((l) => l + '\n').join(''), stdout: '' };
+}
+
+// Only runs when executed directly, so importing for a test or the guard server never reads
+// stdin or exits.
+if (import.meta.main) {
+  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // console.error rather than process.stderr.write: bun flushes it before process.exit.
+  if (r.stderr) console.error(r.stderr.slice(0, -1));
+  process.exit(r.code);
 }

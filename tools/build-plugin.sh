@@ -14,13 +14,15 @@ jq -n --arg v "$(cat VERSION)" '{
   description:"AKA Claude Tools guard hooks (command-guard, leak-guard, mcp-guard, post-guard) for your active profile. Requires bun. If bun is missing, the guards fail OPEN (the tool call proceeds) and announce themselves inactive at session start; with bun present, mcp-guard blocks on its own errors. For the full hardened ISOLATED profile (credential-read denies, rtk-safe permission allowlist, status line, alias), install the full kit — see the project README for npm, Homebrew, and installer options."
 }' > "$OUT/.claude-plugin/plugin.json"
 
-# copy launcher + preflight + shared lib (secret-patterns.json for defense-in-depth,
+# copy launcher + preflight + guard server/client + shared lib (secret-patterns.json for defense-in-depth,
 # the vendored guard-core every bundled guard hook runs on, and audit.ts — the local
 # security-event audit log the guard hooks call; each hook's own isPluginInstall()
 # check forces audit logging off outright for a /plugins/ install path, even when it
 # happens to run inside a profile that DOES have a real .aka-claude-tools-meta, so
 # audit.ts is copied here for completeness but writes nothing from this build)
 install -m 0755 config/hooks/bun-hook-launch.sh config/hooks/preflight.sh "$HK"/
+# the resident guard server and its client, which the launcher hands the guards to
+install -m 0644 config/hooks/guard-server.ts config/hooks/guard-client.pl "$HK"/
 mkdir -p "$HK/lib" && cp config/hooks/lib/secret-patterns.json config/hooks/lib/guard-core.js \
   config/hooks/lib/audit.ts "$HK/lib/"
 

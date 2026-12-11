@@ -109,18 +109,66 @@ if (!Bun.which('rtk')) {
 const baseEnv = { ...process.env };
 delete baseEnv.CLAUDE_CONFIG_DIR;
 
+// --via selects how each case runs (all three must match the same golden output):
+//   script   `bun <hook>.ts` (the default; what the installer registers)
+//   oneshot  the plugin launcher, bun-hook-launch.sh, with the resident server off
+//   served   the plugin launcher answered by the resident guard server; a counting bun shim
+//            proves the answer came from the server and not from a bun started for the call
+// The launcher modes run with a throwaway HOME, so the server's socket and anything a guard
+// looks up under HOME stay inside it.
+const viaArg = process.argv.indexOf('--via');
+const via = viaArg === -1 ? 'script' : process.argv[viaArg + 1];
+if (via !== 'script' && via !== 'oneshot' && via !== 'served') {
+  console.error(`capture-guard-golden: unknown --via ${via}`);
+  process.exit(2);
+}
+const SERVED = new Set(['command-guard', 'leak-guard', 'mcp-guard', 'post-guard']);
+// Under /tmp, not tmpdir(): the socket path must fit a unix socket address (104 bytes on macOS).
+const launchHome = via === 'script' ? '' : mkdtempSync('/tmp/golden-home-');
+const shimDir = via === 'script' ? '' : mkdtempSync(join(tmpdir(), 'golden-bun-'));
+const bunCount = join(shimDir, 'count');
+if (via !== 'script') {
+  writeFileSync(join(shimDir, 'bun'), `#!/bin/sh\necho x >> '${bunCount}'\nexec '${process.execPath}' "$@"\n`);
+  chmodSync(join(shimDir, 'bun'), 0o755);
+  writeFileSync(bunCount, '');
+}
+const bunStarts = () => readFileSync(bunCount, 'utf-8').length / 2;
+const notServed: string[] = [];
+const deadDirs = new Set<string>();
+
 const out = cases.map((c) => {
   const { dir, cleanup } = hooksDirFor(c);
-  const r = Bun.spawnSync([process.execPath, join(dir, `${c.hook}.ts`)], {
-    stdin: new TextEncoder().encode(c.raw ?? JSON.stringify(c.input)),
-    env: {
-      ...baseEnv,
-      PATH: c.env === 'trufflehog-hit' ? pathTrufflehogHit
-        : c.env === 'notrufflehog' || c.env === 'patterns-missing' || c.env === 'org'
-          || c.env === 'mcp-policy' || c.env === 'core-missing' || c.env === 'bootstrap' ? pathNoTruffle
-        : baseEnv.PATH,
-    },
-  });
+  const path = c.env === 'trufflehog-hit' ? pathTrufflehogHit
+    : c.env === 'notrufflehog' || c.env === 'patterns-missing' || c.env === 'org'
+      || c.env === 'mcp-policy' || c.env === 'core-missing' || c.env === 'bootstrap' ? pathNoTruffle
+    : baseEnv.PATH;
+  const stdin = new TextEncoder().encode(c.raw ?? JSON.stringify(c.input));
+  let r: ReturnType<typeof Bun.spawnSync>;
+  if (via === 'script') {
+    r = Bun.spawnSync([process.execPath, join(dir, `${c.hook}.ts`)], { stdin, env: { ...baseEnv, PATH: path } });
+  } else {
+    const env: Record<string, string | undefined> = { ...baseEnv, HOME: launchHome, PATH: `${shimDir}:${path}` };
+    if (via === 'oneshot') env.CT_GUARD_SERVER = '0'; else delete env.CT_GUARD_SERVER;
+    const launch = (input: Uint8Array) =>
+      Bun.spawnSync(['/bin/sh', join(dir, 'bun-hook-launch.sh'), join(dir, `${c.hook}.ts`)], { stdin: input, env });
+    if (via === 'served' && SERVED.has(c.hook)) {
+      // The first call for a hooks dir starts its server; wait until it answers.
+      const warm = new TextEncoder().encode('{}');
+      const until = Date.now() + (deadDirs.has(dir) ? 0 : 10000);
+      for (;;) {
+        const before = bunStarts();
+        launch(warm);
+        if (bunStarts() === before) break;
+        if (Date.now() > until) { deadDirs.add(dir); break; }
+        Bun.sleepSync(100);
+      }
+      const before = bunStarts();
+      r = launch(stdin);
+      if (bunStarts() !== before) notServed.push(c.id);
+    } else {
+      r = launch(stdin);
+    }
+  }
   cleanup();
   return {
     id: c.id, exit: r.exitCode, stderr: r.stderr.toString(), stdout: r.stdout.toString(),
@@ -129,6 +177,22 @@ const out = cases.map((c) => {
 });
 
 for (const shadow of shadowDirs) rmSync(shadow, { recursive: true, force: true });
+if (via !== 'script') {
+  // Stop the servers this run started (each wrote its pid beside its socket), then drop the
+  // throwaway HOME and the bun shim.
+  const run = join(launchHome, '.aka-claude-tools', 'run');
+  let entries: string[] = [];
+  try { entries = readdirSync(run); } catch { /* no server was started */ }
+  for (const e of entries.filter((n) => n.endsWith('.pid'))) {
+    try { process.kill(Number(readFileSync(join(run, e), 'utf-8')), 'SIGTERM'); } catch { /* already gone */ }
+  }
+  rmSync(launchHome, { recursive: true, force: true });
+  rmSync(shimDir, { recursive: true, force: true });
+}
+if (notServed.length) {
+  console.error(`golden mismatch: answered by a bun started for the call, not the guard server: ${notServed.join(', ')}`);
+  process.exit(1);
+}
 
 const goldenPath = join(root, 'tests/golden/guard-output.json');
 if (process.argv.includes('--check')) {
@@ -161,7 +225,10 @@ if (process.argv.includes('--check')) {
       process.exit(1);
     }
   }
-  console.log(`golden ok: ${want.length} cases`);
+  console.log(`golden ok (${via}): ${want.length} cases`);
+} else if (via !== 'script') {
+  console.error('capture-guard-golden: --via is a check mode; capture with the default (script) mode.');
+  process.exit(2);
 } else {
   writeFileSync(goldenPath, JSON.stringify(out, null, 2) + '\n');
   console.log(`captured ${out.length} cases`);

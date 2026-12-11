@@ -47,6 +47,8 @@ import type { McpPolicy, OrgTier, RuleId } from './lib/guard-core.js';
 
 interface HookInput { tool_name?: string; tool_input?: unknown; cwd?: unknown }
 
+type Say = (line: string) => void;
+
 const P = 'mcp-guard: ';
 const CORE_MISSING_MSG = P + 'blocked — the guard-core library is missing, unreadable or incompatible; blocking as a precaution. Reinstall to restore it.';
 
@@ -174,15 +176,15 @@ function isPluginInstall(): boolean {
 }
 
 // guard-core missing, unreadable, incompatible, throwing or malformed: fail closed.
-function coreUnavailable(): never {
-  console.error(CORE_MISSING_MSG);
-  process.exit(2);
+function coreUnavailable(say: Say): never {
+  say(CORE_MISSING_MSG);
+  exit(2);
 }
 
-async function main(): Promise<void> {
+async function main(read: () => string, say: Say): Promise<never> {
   // An unparseable or non-object body, or one without a string tool_name, throws into
   // the top-level catch and blocks.
-  const parsed: unknown = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+  const parsed: unknown = JSON.parse(read());
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('hook input is not a JSON object');
   }
@@ -192,8 +194,8 @@ async function main(): Promise<void> {
   // MCP tools only. A non-MCP tool here means the hook is registered on the wrong
   // matcher: say so once and let the call through (it is another guard's surface).
   if (!tool.startsWith('mcp__')) {
-    console.error(P + `warn — invoked for non-MCP tool ${JSON.stringify(tool)}; not scanned (check the hook matcher).`);
-    process.exit(0);
+    say(P + `warn — invoked for non-MCP tool ${JSON.stringify(tool)}; not scanned (check the hook matcher).`);
+    exit(0);
   }
 
   type Core = typeof import('./lib/guard-core.js');
@@ -204,7 +206,7 @@ async function main(): Promise<void> {
       if (typeof core[fn] !== 'function') throw new Error(`guard-core export ${fn} missing`);
     }
   } catch {
-    coreUnavailable();
+    coreUnavailable(say);
   }
 
   // ai-tc detection only ever turns scanning off; if it throws, scan (the safe
@@ -218,7 +220,7 @@ async function main(): Promise<void> {
   } catch { scanSecrets = true; auditLog = true; }
 
   const { policy, warnings } = loadPolicy();
-  for (const w of warnings) console.error(w);
+  for (const w of warnings) say(w);
 
   // parsePatterns() is called INSIDE this try (not hoisted above it): a throw here must
   // still route to coreUnavailable() below, same as a throw from evaluateMcpInput itself.
@@ -241,13 +243,13 @@ async function main(): Promise<void> {
       throw new Error('malformed guard-core decision');
     }
   } catch {
-    coreUnavailable();
+    coreUnavailable(say);
   }
   for (const n of d.notices as unknown[]) {
     if (!n || typeof n !== 'object') continue;
     const code = (n as { code?: unknown }).code;
     const line = typeof code === 'string' ? NOTICE_MSG[code] : undefined;
-    if (line) console.error(P + line);
+    if (line) say(P + line);
   }
 
   // Local security-event audit log (opt-out via ai-tc's presence, see lib/audit.ts).
@@ -287,20 +289,36 @@ async function main(): Promise<void> {
 
   if (d.kind === 'block') {
     const msg = BLOCK_MSG[d.rule] as ((s: string) => string) | undefined;
-    console.error(P + (msg ? msg(server) : `blocked — ${typeof d.reason === 'string' ? d.reason : 'unrecognised guard-core rule.'}`));
-    process.exit(2);
+    say(P + (msg ? msg(server) : `blocked — ${typeof d.reason === 'string' ? d.reason : 'unrecognised guard-core rule.'}`));
+    exit(2);
   }
-  process.exit(0);
+  exit(0);
 }
 
-// Top-level guard: a deliberate decision exits inside main() (process.exit 0/2); only an
-// unexpected throw reaches here, and it blocks. Only runs when executed directly, so
-// importing for a test never reads stdin or exits.
-if (import.meta.main) {
-  try {
-    await main();
-  } catch (e) {
-    console.error(P + 'blocked — unexpected error while checking this MCP tool call; blocking as a precaution. ' + String(e));
-    process.exit(2);
+// A decision ends main() by throwing Exit, so the guard can run in-process (run) as well
+// as a hook script: every exit(0|2) above is a decision, never process.exit.
+class Exit { constructor(readonly code: 0 | 2) {} }
+function exit(code: 0 | 2): never { throw new Exit(code); }
+
+/** Evaluates one PreToolUse hook input, read by `read`. Returns the exit code (0 allow,
+ * 2 block) and the stderr and stdout text the hook would print. An unexpected throw
+ * (including an unreadable or unusable input) blocks. Never throws. */
+export async function run(read: () => string): Promise<{ code: 0 | 2; stderr: string; stdout: string }> {
+  const lines: string[] = [];
+  const say: Say = (line) => { lines.push(line); };
+  let code: 0 | 2 = 2;
+  try { await main(read, say); } catch (e) {
+    if (e instanceof Exit) code = e.code;
+    else say(P + 'blocked — unexpected error while checking this MCP tool call; blocking as a precaution. ' + String(e));
   }
+  return { code, stderr: lines.map((l) => l + '\n').join(''), stdout: '' };
+}
+
+// Only runs when executed directly, so importing for a test or the guard server never reads
+// stdin or exits.
+if (import.meta.main) {
+  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // console.error rather than process.stderr.write: bun flushes it before process.exit.
+  if (r.stderr) console.error(r.stderr.slice(0, -1));
+  process.exit(r.code);
 }
