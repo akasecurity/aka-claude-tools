@@ -16,10 +16,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # bun only honours on the first line. The lock keeps upstream's dist hash as
 # upstreamSha256 and records the vendored (headered) file's hash as sha256;
 # tests/test_vendor_guard_core.sh checks both.
-js=config/hooks/lib/guard-core.js
-{
-  IFS= read -r first < "$src/dist/guard-core.js" || true
-  if [ "$first" = "// @bun" ]; then echo "$first"; fi
+licence_header() {
   cat <<'HDR'
 /*
  * guard-core — vendored from guard-core, MIT, Copyright (c) 2026 William Lin
@@ -47,8 +44,25 @@ js=config/hooks/lib/guard-core.js
  * SOFTWARE.
  */
 HDR
+}
+js=config/hooks/lib/guard-core.js
+{
+  IFS= read -r first < "$src/dist/guard-core.js" || true
+  if [ "$first" = "// @bun" ]; then echo "$first"; fi
+  licence_header
   if [ "$first" = "// @bun" ]; then tail -n +2 "$src/dist/guard-core.js"; else cat "$src/dist/guard-core.js"; fi
 } > "$js"
+# The guard-core CLI (`aka-claude-tools keywords ...` runs it). It stays in shared/lib,
+# with the installer helpers, so it is never copied into a profile's hooks/lib. The
+# header goes after its `#!/usr/bin/env bun` and `// @bun` lines; the lock's cliSha256
+# is upstream's hash, which tests/test_vendor_guard_core.sh checks with the header removed.
+cli=shared/lib/guard-core-cli.js
+{
+  head -2 "$src/dist/guard-core-cli.js"
+  licence_header
+  tail -n +3 "$src/dist/guard-core-cli.js"
+} > "$cli"
+chmod 0755 "$cli"
 cp "$src/dist/guard-core.d.ts" config/hooks/lib/
 mkdir -p tests/fixtures
 cp "$src/fixtures/conformance.json" tests/fixtures/guard-core-conformance.json

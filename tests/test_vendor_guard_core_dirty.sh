@@ -24,6 +24,7 @@ EOF
 echo 'export const marker = 1;' > "$FAKE/src/index.ts"
 echo '// fake guard-core.js' > "$FAKE/dist/guard-core.js"
 echo '// fake guard-core.d.ts' > "$FAKE/dist/guard-core.d.ts"
+printf '#!/usr/bin/env bun\n// @bun\n// fake guard-core-cli.js\n' > "$FAKE/dist/guard-core-cli.js"
 printf '{"version":"9.9.9","sha256":"deadbeef","dtsSha256":"deadbeef"}' > "$FAKE/dist/guard-core.lock.json"
 echo '[]' > "$FAKE/fixtures/conformance.json"
 
@@ -35,7 +36,7 @@ git -C "$FAKE" -c user.email=test@example.com -c user.name=test commit -q -m "fa
 # The real script resolves its target as "$(dirname "${BASH_SOURCE[0]}")/..", so running
 # a COPY of it from inside a scratch repo keeps every write inside that scratch repo.
 TARGET="$SB/fake-target"
-mkdir -p "$TARGET/tools" "$TARGET/config/hooks/lib"
+mkdir -p "$TARGET/tools" "$TARGET/config/hooks/lib" "$TARGET/shared/lib"
 cp "$REPO_ROOT/tools/vendor-guard-core.sh" "$TARGET/tools/vendor-guard-core.sh"
 chmod +x "$TARGET/tools/vendor-guard-core.sh"
 echo "sentinel" > "$TARGET/config/hooks/lib/SENTINEL"
@@ -49,6 +50,7 @@ rc="$(run_vendor)"
 assert_eq "clean checkout vendors successfully" "0" "$rc"
 assert_file "clean vendor places guard-core.js" "$LIB/guard-core.js"
 rm -f "$LIB/guard-core.js" "$LIB/guard-core.d.ts" "$LIB/guard-core.lock.json"
+assert_file "clean vendor places guard-core-cli.js" "$TARGET/shared/lib/guard-core-cli.js"
 
 # ---- case A: tracked file modified, NOT staged ----
 echo '// tracked edit' >> "$FAKE/src/index.ts"

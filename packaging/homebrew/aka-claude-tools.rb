@@ -13,7 +13,7 @@ class AkaClaudeTools < Formula
     libexec.install Dir["*"]
     (bin/"aka-claude-tools").write <<~BASH
       #!/usr/bin/env bash
-      exec "#{libexec}/install.sh" "$@"
+      exec "#{libexec}/bin/aka-claude-tools" "$@"
     BASH
   end
 

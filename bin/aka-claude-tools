@@ -24,4 +24,11 @@ if ! bun --version >/dev/null 2>&1; then
   done
 fi
 
+# `keywords ...` goes to the vendored guard-core CLI (e.g. `keywords refresh`, which
+# rebuilds the trufflehog keyword list the egress scan prefilter reads); every other
+# argument goes to the installer.
+if [ "${1:-}" = "keywords" ]; then
+  exec bun "$pkg_dir/shared/lib/guard-core-cli.js" "$@"
+fi
+
 exec "$pkg_dir/install.sh" "$@"
