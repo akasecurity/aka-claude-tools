@@ -24,6 +24,7 @@ EOF
 echo 'export const marker = 1;' > "$FAKE/src/index.ts"
 echo '// fake guard-core.js' > "$FAKE/dist/guard-core.js"
 echo '// fake guard-core.d.ts' > "$FAKE/dist/guard-core.d.ts"
+printf '#!/usr/bin/env bun\n// @bun\n// fake guard-core-cli.js\n' > "$FAKE/dist/guard-core-cli.js"
 printf '{"version":"9.9.9","sha256":"deadbeef","dtsSha256":"deadbeef"}' > "$FAKE/dist/guard-core.lock.json"
 echo '[]' > "$FAKE/fixtures/conformance.json"
 
@@ -35,7 +36,7 @@ git -C "$FAKE" -c user.email=test@example.com -c user.name=test commit -q -m "fa
 # The real script resolves its target as "$(dirname "${BASH_SOURCE[0]}")/..", so running
 # a COPY of it from inside a scratch repo keeps every write inside that scratch repo.
 TARGET="$SB/fake-target"
-mkdir -p "$TARGET/tools" "$TARGET/config/hooks/lib"
+mkdir -p "$TARGET/tools" "$TARGET/config/hooks/lib" "$TARGET/shared/lib"
 cp "$REPO_ROOT/tools/vendor-guard-core.sh" "$TARGET/tools/vendor-guard-core.sh"
 chmod +x "$TARGET/tools/vendor-guard-core.sh"
 echo "sentinel" > "$TARGET/config/hooks/lib/SENTINEL"
@@ -49,6 +50,7 @@ rc="$(run_vendor)"
 assert_eq "clean checkout vendors successfully" "0" "$rc"
 assert_file "clean vendor places guard-core.js" "$LIB/guard-core.js"
 rm -f "$LIB/guard-core.js" "$LIB/guard-core.d.ts" "$LIB/guard-core.lock.json"
+assert_file "clean vendor places guard-core-cli.js" "$TARGET/shared/lib/guard-core-cli.js"
 
 # ---- case A: tracked file modified, NOT staged ----
 echo '// tracked edit' >> "$FAKE/src/index.ts"
@@ -89,5 +91,24 @@ git -C "$FAKE" clean -q -fd
 # ---- back to clean: vendoring works again (the guard isn't sticky/broken) ----
 rc="$(run_vendor)"
 assert_eq "checkout clean again vendors successfully" "0" "$rc"
+
+# ---- the CLI bundle is checked before anything is written ----
+# A committed (so clean) checkout whose dist/guard-core-cli.js is missing, or does not
+# start with the bun shebang and `// @bun`, is refused and leaves every target intact.
+before="$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+commit_fake() { git -C "$FAKE" -c user.email=test@example.com -c user.name=test commit -q -am "$1"; }
+
+git -C "$FAKE" rm -q dist/guard-core-cli.js && commit_fake "drop the cli bundle"
+rc="$(run_vendor)"
+assert_eq "missing CLI bundle refused (nonzero exit)" "1" "$rc"
+assert_eq "missing CLI bundle left the vendored files unchanged" "$before" \
+  "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+
+printf '// no shebang\n// @bun\n// fake guard-core-cli.js\n' > "$FAKE/dist/guard-core-cli.js"
+git -C "$FAKE" add dist/guard-core-cli.js && commit_fake "cli bundle without the shebang"
+rc="$(run_vendor)"
+assert_eq "CLI bundle without the bun shebang refused (nonzero exit)" "1" "$rc"
+assert_eq "CLI bundle without the bun shebang left the vendored files unchanged" "$before" \
+  "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
 
 t_summary
