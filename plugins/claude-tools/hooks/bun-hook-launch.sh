@@ -45,4 +45,15 @@ case "$0:${SCRIPT##*/}" in
       fi
     fi ;;
 esac
+# The resident guard server: guard-client.pl beside this launcher hands the call to a bun process
+# that keeps the guards loaded (guard-server.ts), and runs `bun <guard>` itself whenever it gets no
+# complete answer, so the guard always runs. Only for a guard beside this launcher, run by an
+# absolute path; needs perl. CT_GUARD_SERVER=0 turns it off.
+case "$0:${SCRIPT##*/}" in
+  /*:command-guard.ts|/*:leak-guard.ts|/*:mcp-guard.ts|/*:post-guard.ts)
+    if [ "${SCRIPT%/*}" = "${0%/*}" ] && [ "${CT_GUARD_SERVER:-}" != 0 ] && [ -f "${0%/*}/guard-client.pl" ] \
+      && command -v perl >/dev/null 2>&1; then
+      exec perl "${0%/*}/guard-client.pl" "$bun_bin" "$SCRIPT"
+    fi ;;
+esac
 exec "$bun_bin" "$SCRIPT"
