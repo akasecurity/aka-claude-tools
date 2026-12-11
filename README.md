@@ -354,7 +354,7 @@ This is the Claude Code kit. A Codex counterpart is in the works, plus an agent
 [`rtk`](https://github.com/rtk-ai/rtk) for the rewrite addition. The installer checks each
 and offers to install it (with your consent) via your package manager. macOS or Linux.
 
-If a guard warns that the trufflehog prefilter is off and says to run `guard-core keywords refresh`, run `aka-claude-tools keywords refresh`; it needs `git`, `go` and `trufflehog` on your PATH.
+If a guard warns that the trufflehog prefilter is off and says to run `guard-core keywords refresh`, run `aka-claude-tools keywords refresh`; it needs `bun`, `git`, `go` and `trufflehog` on your PATH.
 
 ## Acknowledgments
 

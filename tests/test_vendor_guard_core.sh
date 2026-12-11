@@ -18,9 +18,10 @@ cli=shared/lib/guard-core-cli.js
 [ -f "$cli" ] || { echo "FAIL: no $cli — re-run tools/vendor-guard-core.sh"; exit 1; }
 head -4 "$cli" | grep -q 'vendored from guard-core, MIT, Copyright (c) 2026 William Lin' \
   || { echo "FAIL: guard-core-cli.js lacks the MIT licence header — re-run tools/vendor-guard-core.sh"; exit 1; }
+[ "$(sha "$cli")" = "$(jq -r .cliSha256 "$lock")" ] || { echo "FAIL: guard-core-cli.js hash drift (cliSha256)"; exit 1; }
 # The header sits after the `#!/usr/bin/env bun` and `// @bun` lines; without it the file is upstream's bytes.
-[ "$(awk 'NR==3&&$0=="/*"{h=1;next} h&&$0==" */"{h=0;next} !h' "$cli" | shasum -a 256 | cut -d' ' -f1)" = "$(jq -r .cliSha256 "$lock")" ] \
-  || { echo "FAIL: guard-core-cli.js minus licence header differs from upstream dist (cliSha256)"; exit 1; }
+[ "$(awk 'NR==3&&$0=="/*"{h=1;next} h&&$0==" */"{h=0;next} !h' "$cli" | shasum -a 256 | cut -d' ' -f1)" = "$(jq -r .cliUpstreamSha256 "$lock")" ] \
+  || { echo "FAIL: guard-core-cli.js minus licence header differs from upstream dist (cliUpstreamSha256)"; exit 1; }
 fixtures=tests/fixtures/guard-core-conformance.json
 [ -f "$fixtures" ] || { echo "FAIL: no $fixtures"; exit 1; }
 [ "$(sha "$fixtures")" = "$(jq -r .fixturesSha256 "$lock")" ] || { echo "FAIL: guard-core-conformance.json hash drift — re-run tools/vendor-guard-core.sh"; exit 1; }

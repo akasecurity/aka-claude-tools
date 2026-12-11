@@ -92,4 +92,23 @@ git -C "$FAKE" clean -q -fd
 rc="$(run_vendor)"
 assert_eq "checkout clean again vendors successfully" "0" "$rc"
 
+# ---- the CLI bundle is checked before anything is written ----
+# A committed (so clean) checkout whose dist/guard-core-cli.js is missing, or does not
+# start with the bun shebang and `// @bun`, is refused and leaves every target intact.
+before="$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+commit_fake() { git -C "$FAKE" -c user.email=test@example.com -c user.name=test commit -q -am "$1"; }
+
+git -C "$FAKE" rm -q dist/guard-core-cli.js && commit_fake "drop the cli bundle"
+rc="$(run_vendor)"
+assert_eq "missing CLI bundle refused (nonzero exit)" "1" "$rc"
+assert_eq "missing CLI bundle left the vendored files unchanged" "$before" \
+  "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+
+printf '// no shebang\n// @bun\n// fake guard-core-cli.js\n' > "$FAKE/dist/guard-core-cli.js"
+git -C "$FAKE" add dist/guard-core-cli.js && commit_fake "cli bundle without the shebang"
+rc="$(run_vendor)"
+assert_eq "CLI bundle without the bun shebang refused (nonzero exit)" "1" "$rc"
+assert_eq "CLI bundle without the bun shebang left the vendored files unchanged" "$before" \
+  "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+
 t_summary

@@ -28,6 +28,7 @@ fi
 # rebuilds the trufflehog keyword list the egress scan prefilter reads); every other
 # argument goes to the installer.
 if [ "${1:-}" = "keywords" ]; then
+  command -v bun >/dev/null 2>&1 || { echo "aka-claude-tools keywords needs bun on PATH" >&2; exit 127; }
   exec bun "$pkg_dir/shared/lib/guard-core-cli.js" "$@"
 fi
 
