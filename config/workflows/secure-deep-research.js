@@ -1,15 +1,18 @@
 export const meta = {
   name: 'secure-deep-research',
-  description: 'Deep, fact-checked web research with per-claim adversarial verification, ending in a cited report. Use when the user wants to research, investigate, fact-check, or dig deep into a topic and correctness matters: "deep dive", "verify", "due diligence", "is it true that", "get me sources on". Privacy-aware: sensitive topics are gated, redacted, and routed through self-hosted SearXNG. Pick this when claims need verifying, not just grounding.',
-  whenToUse: 'For thorough, verification-grade research where being wrong is costly. If the question is underspecified (e.g. "what car to buy" with no budget/use-case/region), ask 2-3 clarifying questions first, then pass the refined question as args.',
-  phases: [{"title":"Scope","detail":"Decompose question + classify privacy sensitivity (no web access — safe to run before gating)"},{"title":"Search","detail":"parallel search agents, one per angle","model":"haiku"},{"title":"Fetch","detail":"URL-dedup, fetch sources, extract falsifiable claims","model":"haiku"},{"title":"Verify","detail":"3-vote adversarial verification per claim (need 2/3 refutes to kill)","model":"sonnet"},{"title":"Synthesize","detail":"Merge semantic dupes, rank by confidence, cite sources"}],
+  description: 'Deep, fact-checked web research with per-claim adversarial verification, ending in a cited report. Use when the user wants to research, investigate, fact-check, or dig deep into a topic: "deep dive", "verify", "due diligence", "is it true that", "get me sources on". Privacy-aware: sensitive topics are gated, redacted, and routed through self-hosted SearXNG. Model tier via args.tier: "sonnet" (default, Sonnet verification, rigorous) or "haiku" (cheap everyday: Haiku bulk, Sonnet plan, Opus synthesis).',
+  whenToUse: 'For multi-source research where correctness matters. Use tier=haiku for everyday questions, tier=sonnet (default) when being wrong is costly. If the question is underspecified (e.g. "what car to buy" with no budget/use-case/region), ask 2-3 clarifying questions first, then pass the refined question as args.',
+  phases: [{"title":"Scope","detail":"Decompose question + classify privacy sensitivity (no web access — safe to run before gating)"},{"title":"Search","detail":"parallel search agents, one per angle","model":"haiku"},{"title":"Fetch","detail":"URL-dedup, fetch sources, extract falsifiable claims","model":"haiku"},{"title":"Verify","detail":"3-vote adversarial verification per claim (need 2/3 refutes to kill); model per args.tier"},{"title":"Synthesize","detail":"Merge semantic dupes, rank by confidence, cite sources"}],
 }
 
 // secure-deep-research: Scope+triage → [gate?] → pipeline(Search → URL-dedup → Fetch+Extract) → 3-vote Verify → Synthesize
 // Privacy-aware fork of the stock built-in `deep-research` workflow.
 // Ported from bughunter architecture. WebSearch/WebFetch by default.
 //
-// Model tiering: Scope + Synthesize inherit the session model (Sonnet/Opus/…): the reasoning-heavy ends.
+// Model tier (args.tier, default "sonnet"; merges the former secure-deep-research + haiku-deep-research):
+//   tier "sonnet": Scope + Synthesize inherit the session model; Verify on Sonnet.   (old secure-deep-research)
+//   tier "haiku" : Scope on Sonnet, Verify on Haiku, Synthesize on Opus; all pinned. (old haiku-deep-research)
+// Search + Fetch are Haiku in both tiers.
 // The retrieval fan-out (Search + Fetch) is pinned to Haiku to cut cost. The 3-vote adversarial Verify
 // stays on Sonnet, a last-word gate where Haiku over-refutes and kills true claims.
 //
@@ -26,7 +29,8 @@ export const meta = {
 // engine swap alone.
 //
 // Invocation:
-//   Workflow({name:'secure-deep-research', args:'<question>'})                              // string form
+//   Workflow({name:'secure-deep-research', args:'<question>'})                              // string form, tier sonnet
+//   Workflow({name:'secure-deep-research', args:{question:'...', tier:'haiku'}})            // cheap tier
 //   Workflow({name:'secure-deep-research', args:{question:'...', sensitiveConfirmed:true}}) // proceed past the gate
 //   Workflow({name:'secure-deep-research', args:{question:'...', mode:'normal'|'sensitive'}}) // force the routing
 
@@ -38,6 +42,16 @@ const MAX_VERIFY_CLAIMS = 25
 const SENSITIVE_ANGLES = 3
 const SENSITIVE_MAX_FETCH = 6
 const SENSITIVE_MAX_VERIFY_CLAIMS = 12
+// Lean preset (args.lean:true): shrink fan-out. Never touches verifier web-search (privacy-only).
+const LEAN_ANGLES = 3
+const LEAN_MAX_FETCH = 8
+const LEAN_MAX_VERIFY_CLAIMS = 10
+// Model tiers. null = inherit the session model (omit the model option entirely).
+const TIERS = {
+  sonnet: { scope: null,     verify: "sonnet", synth: null   },
+  haiku:  { scope: "sonnet", verify: "haiku",  synth: "opus" },
+}
+const withModel = (opts, m) => (m ? Object.assign({}, opts, { model: m }) : opts)
 
 // ─── Schemas ───
 const SCOPE_SCHEMA = {
@@ -115,17 +129,27 @@ const REPORT_SCHEMA = {
   },
 }
 
-// ─── Parse args: string question, or {question, sensitiveConfirmed, mode} ───
-let QUESTION = "", sensitiveConfirmed = false, forceMode = null
+// ─── Parse args: string question, or {question, tier, sensitiveConfirmed, mode, lean, maxFetch, maxVerify, maxAngles, verifyModel} ───
+let QUESTION = "", sensitiveConfirmed = false, forceMode = null, lean = false, TIER = "sonnet"
+let ovFetch = null, ovVerify = null, ovAngles = null, ovVerifyModel = null
 if (typeof args === "string") {
   QUESTION = args.trim()
 } else if (args && typeof args === "object") {
   QUESTION = (args.question || "").trim()
   sensitiveConfirmed = !!args.sensitiveConfirmed
   forceMode = args.mode === "normal" || args.mode === "sensitive" ? args.mode : null
+  TIER = args.tier === "haiku" ? "haiku" : "sonnet"
+  lean = !!args.lean
+  ovFetch = Number.isFinite(args.maxFetch) ? args.maxFetch : null
+  ovVerify = Number.isFinite(args.maxVerify) ? args.maxVerify : null
+  ovAngles = Number.isFinite(args.maxAngles) ? args.maxAngles : null
+  // Verify model is overridable on either tier (Haiku over-refutes on sparse evidence, A/B 2026-07-03).
+  ovVerifyModel = ["haiku", "sonnet", "opus"].includes(args.verifyModel) ? args.verifyModel : null
 }
+const TIERCFG = TIERS[TIER]
+const verifyModel = ovVerifyModel || TIERCFG.verify
 if (!QUESTION) {
-  return { error: "No research question provided. Pass it as args: Workflow({name: 'secure-deep-research', args: '<question>'}) or args: {question, sensitiveConfirmed, mode}." }
+  return { error: "No research question provided. Pass it as args: Workflow({name: 'secure-deep-research', args: '<question>'}) or args: {question, tier, sensitiveConfirmed, mode, lean, maxFetch, maxVerify, maxAngles}." }
 }
 
 // ─── Phase 0: Scope: decompose question + classify privacy sensitivity ───
@@ -145,7 +169,7 @@ const scope = await agent(
   "## Task C — redaction (ONLY if sensitive)\n" +
   "If sensitive, write each search `query` to GENERALIZE AWAY the most identifying/sensitive specifics while preserving research intent — e.g., abstract a personal name to a role/category, drop exact addresses/account numbers/internal codenames, broaden a target-specific vuln to the general class. The full unredacted question stays internal (for synthesis); only the outgoing queries are redacted. Record what you generalized in redactionNotes. If normal, leave redactionNotes empty and use queries as-is.\n\n" +
   "Return: the question (verbatim or lightly normalized), a 1-2 sentence decomposition strategy (summary), sensitivity + sensitivityRationale, redactionNotes, and the angles.\n\nStructured output only.",
-  { label: "scope", schema: SCOPE_SCHEMA }
+  withModel({ label: "scope", schema: SCOPE_SCHEMA }, TIERCFG.scope)
 )
 if (!scope) {
   return { error: "Scope agent returned no result — cannot decompose the research question." }
@@ -162,8 +186,17 @@ const tools = SENSITIVE
 const limits = SENSITIVE
   ? { maxFetch: SENSITIVE_MAX_FETCH, maxVerify: SENSITIVE_MAX_VERIFY_CLAIMS, verifySearch: false }
   : { maxFetch: MAX_FETCH, maxVerify: MAX_VERIFY_CLAIMS, verifySearch: true }
-const activeAngles = SENSITIVE ? scope.angles.slice(0, SENSITIVE_ANGLES) : scope.angles
+if (lean) {
+  limits.maxFetch = Math.min(limits.maxFetch, LEAN_MAX_FETCH)
+  limits.maxVerify = Math.min(limits.maxVerify, LEAN_MAX_VERIFY_CLAIMS)
+}
+if (ovFetch != null) limits.maxFetch = ovFetch
+if (ovVerify != null) limits.maxVerify = ovVerify
+let activeAngles = SENSITIVE ? scope.angles.slice(0, SENSITIVE_ANGLES) : scope.angles
+if (lean) activeAngles = activeAngles.slice(0, LEAN_ANGLES)
+if (ovAngles != null) activeAngles = activeAngles.slice(0, ovAngles)
 
+log("tier=" + TIER + " (scope=" + (TIERCFG.scope || "session") + ", verify=" + verifyModel + ", synth=" + (TIERCFG.synth || "session") + ")")
 log("Q: " + QUESTION.slice(0, 80) + (QUESTION.length > 80 ? "…" : ""))
 log("Decomposed into " + activeAngles.length + " angles: " + activeAngles.map(a => a.label).join(", "))
 if (SENSITIVE) {
@@ -171,6 +204,7 @@ if (SENSITIVE) {
 } else {
   log("Topic assessed normal" + (forceMode === "normal" ? " (forced)" : "") + " — WebSearch/WebFetch, full fan-out.")
 }
+if (lean) log("⚡ LEAN mode — reduced fan-out (angles≤" + activeAngles.length + ", fetch≤" + limits.maxFetch + ", verify-claims≤" + limits.maxVerify + ", verifier web-search " + (limits.verifySearch ? "ON" : "OFF") + ", verify model=" + verifyModel + ").")
 
 // ─── GATE: stop before any external query fires, unless confirmed ───
 if (SENSITIVE && !sensitiveConfirmed) {
@@ -241,7 +275,9 @@ const VERIFY_PROMPT = (claim, v) =>
   "1. Is the claim actually supported by the quote, or is it an overreach/misread?\n" +
   (limits.verifySearch
     ? "2. Use " + tools.searchHow + " for contradicting evidence — does any credible source dispute or heavily qualify this?\n"
-    : "2. PRIVACY-SENSITIVE TOPIC — do NOT perform any web search (avoid re-querying external engines with sensitive terms). Judge using only the supplied quote, the source quality, and your own knowledge.\n") +
+    : (TIER === "haiku"
+        ? "2. Verifier web-search is DISABLED for this run (sensitive topic — avoid re-querying external engines with sensitive terms). Do NOT perform any web search; judge using only the supplied quote, the source quality, and your own knowledge.\n"
+        : "2. PRIVACY-SENSITIVE TOPIC — do NOT perform any web search (avoid re-querying external engines with sensitive terms). Judge using only the supplied quote, the source quality, and your own knowledge.\n")) +
   "3. Is the source quality sufficient for the claim's strength? (extraordinary claims need primary sources)\n" +
   "4. Is the claim outdated? (check dates — old claims about fast-moving fields are suspect)\n" +
   "5. Is this a marketing claim / press release / cherry-picked benchmark / forum speculation?\n\n" +
@@ -338,7 +374,7 @@ const voted = (await parallel(
           label: "v" + v + ":" + claim.claim.slice(0, 40),
           phase: "Verify",
           schema: VERDICT_SCHEMA,
-          model: "sonnet",
+          model: verifyModel,
         })
       )
     ).then(verdicts => {
@@ -399,7 +435,7 @@ const report = await agent(
   "4. Write a 3-5 sentence executive summary answering the research question.\n" +
   "5. Note caveats: what's uncertain, what sources were weak, what time-sensitivity applies.\n" +
   "6. List 2-4 open questions that emerged but weren't answered.\n\nStructured output only.",
-  { label: "synthesize", schema: REPORT_SCHEMA }
+  withModel({ label: "synthesize", schema: REPORT_SCHEMA }, TIERCFG.synth)
 )
 
 if (!report) {
