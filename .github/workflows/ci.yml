@@ -63,16 +63,13 @@ jobs:
           # or error still fails. --strict stays on.
           # Informational "Plugin directory checks" add extra ❯ lines and do not change the result;
           # count warnings and errors only before that heading (a missing heading still counts all).
-          allowed='Plugin name "aka-claude-tools" reads as one of Anthropic'
+          # The newer CLI also prints a "Provides:" list of "❯ hooks:" lines: only those lines are not counted
+          # (tools/plugin-validate-gate.sh, tests/test_plugin_validate_gate.sh).
           rc=0
           out="$(claude plugin validate --strict plugins/claude-tools 2>&1)" || rc=$?
           printf '%s\n' "$out"
           [ "$rc" -eq 0 ] && exit 0
-          main="$(printf '%s\n' "$out" | sed '/^Plugin directory checks/,$d')"
-          msgs="$(printf '%s\n' "$main" | grep -c '^ *❯ ' || true)"
-          errs="$(printf '%s\n' "$main" | grep -Ec 'Found [0-9]+ error' || true)"
-          known="$(printf '%s\n' "$main" | grep '^ *❯ ' | grep -c -F "$allowed" || true)"
-          if [ "$errs" -eq 0 ] && [ "$msgs" -eq 1 ] && [ "$known" -eq 1 ]; then
+          if printf '%s\n' "$out" | bash tools/plugin-validate-gate.sh; then
             echo "only the approved name warning (#444) fired; passing"
             exit 0
           fi
