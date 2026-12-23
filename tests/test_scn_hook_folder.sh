@@ -67,6 +67,15 @@ assert_eq "C: the user's own hook is unchanged" "Bash '$BUN' \$HOME/mine/hooks/c
 before="$(jq -S . "$S")"; apply "$ALL"
 assert_eq "B: a second run changes nothing" "$before" "$(jq -S . "$S")"
 
+# B: folder names with characters the shell quotes
+for d in "$SB/.claude-o'x" "$SB/.claude-\$x"; do
+  mkdir -p "$d"; q="${d//\'/\'\\\'\'}"
+  jq -n --arg c "'/opt/\$b/bun' '$q'/hooks/command-guard.ts" '{hooks:{PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$c}]}]}}' > "$d/settings.json"
+  (cd "$SB" && CT_CONFIG_DIR="$d" CT_ADDITIONS="command-guard" bash "$INSTALL" --apply --no-auth-inherit) >"$SB/log" 2>&1
+  assert_eq "B: ${d##*/}: every command-guard registration starts from /" "true" \
+    "$(jq '[.hooks.PreToolUse[].hooks[].command | select(contains("command-guard.ts"))] | length > 0 and all(startswith("cd / && "))' "$d/settings.json")"
+done
+
 # C, E: not a plain bun call of this profile's hook, so it stays as it is
 own=("./pre.sh && '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
      "'$BUN' /mine/wrap.ts \$HOME'/.claude-t'/hooks/command-guard.ts"
@@ -76,20 +85,26 @@ own=("./pre.sh && '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
      "cd \"\$CLAUDE_PROJECT_DIR\" && '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
      "'$BUN' --no-env-file --config=\$HOME/b.toml \$HOME/link/hooks/command-guard.ts"
      "./wrap.sh '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
+     "/bin/sh ./pre.sh '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
+     "/usr/bin/env -C sub '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
+     "'$BUN' --env-file=.env \$HOME'/.claude-t'/hooks/command-guard.ts"
+     "'$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts --log ./x.log"
+     "FOO=\$PWD '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts"
+     "'$BUN' --env-file=.env \"\$HOME/.claude-t/hooks\"/command-guard.ts"
      $'./pre.sh\n\'/x/bun\' $HOME\'/.claude-t\'/hooks/command-guard.ts')
 jq -n '{hooks:{PreToolUse:[$ARGS.positional[] | {matcher:"Bash",hooks:[{type:"command",command:.}]}]}}' --args -- "${own[@]}" > "$S"
 apply "$ALL"; assert_eq "C: --apply exits 0" "0" "$?"
 (cd "$SB" && bash "$INSTALL" --audit "$DIR") >"$SB/audit" 2>&1
 kept=0; for c in "${own[@]}"; do jq -e --arg c "$c" '[.hooks.PreToolUse[].hooks[].command] | index($c)' "$S" >/dev/null && kept=$((kept + 1)); done
-assert_eq "C: all nine are unchanged" "9" "$kept"
-for i in 0 4 5 6 7; do
+assert_eq "C: all of them are unchanged" "${#own[@]}" "$kept"
+for i in 0 4 5 6 7 8 9 10 11 12 13; do
   assert_ok "E: --apply names: ${own[i]}" grep -qF -- "${own[i]}" "$SB/log"
   assert_ok "E: --audit names: ${own[i]}" grep -qF -- "${own[i]}" "$SB/audit"
 done
 assert_fail "E: the kit's own new commands are not named" grep -qF "cd / && '$BUN' \$HOME'/.claude-t'/hooks/command-guard.ts" "$SB/log"
 
-jq -n --arg c $'x\e[2J bun /a/hooks/leak-guard.ts' '{hooks:{Stop:[{hooks:[{type:"command",command:$c}]}]}}' > "$S"
-apply "$ALL"; assert_fail "E: no control character of a command reaches the terminal" grep -qF $'\e[2J' "$SB/log"
+jq -n --arg c $'x\e[2J\xc2\x9b2J bun /a/hooks/leak-guard.ts' '{hooks:{Stop:[{hooks:[{type:"command",command:$c}]}]}}' > "$S"
+apply "$ALL"; assert_fail "E: no control character of a command reaches the terminal" grep -qE $'\e[[]2J|\xc2\x9b2J' "$SB/log"
 : > "$S"; apply "$ALL"
 assert_eq "an empty settings.json: --apply exits 0" "0" "$?"
 assert_ok "an empty settings.json: the hooks are registered" jq -e '.hooks.PreToolUse | length > 0' "$S"

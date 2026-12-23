@@ -321,13 +321,16 @@ prune_hook_regs() {
 }
 
 # jq definitions shared by the two functions below. norm resolves the spellings of a path; plain is
-# true for "[ENV=x ...] <bun> [flags] <path> [args]": one command, with bun by name or absolute path.
+# true for "[ENV=x ...] <bun> [flags] <path> [args]": one command, with bun by name or absolute path,
+# and no part that depends on the folder it starts in (./x, ../x, --flag=file, env -C, $PWD, a command's output).
 _AKA_BUN_HOOK_DEFS='
+  def unquote: gsub("[\u0027\"\\\\]"; "");
   def norm: gsub("\\$\\{HOME\\}|\\$HOME"; $home) | gsub("\\$\\{CLAUDE_CONFIG_DIR\\}|\\$CLAUDE_CONFIG_DIR"; $cfg)
-    | gsub("~/"; $home + "/") | gsub("[\u0027\"]"; "");
+    | gsub("~/"; $home + "/") | unquote;
   def plain($path): (index($path)) as $i | $i != null
-    and (.[:$i] | test("^([A-Za-z_][A-Za-z0-9_]*=[^ ;&|\\n]* )*(/[^;&|\\n]*/)?bun (-[^ ;&|\\n]+ )*$"))
-    and (.[($i + ($path | length)):] | test("^( [^;&|<>()\\n]*)?$"));
+    and (.[:$i] | test("^([A-Za-z_][A-Za-z0-9_]*=[^ ;&|\\n]* )*(/[^;&|\\n]*/)?bun (-[^ =;&|\\n]+(=/[^ ;&|\\n]*)? )*$"))
+    and (.[($i + ($path | length)):] | test("^( [^;&|<>()\\n]*)?$"))
+    and ([.[:$i], .[($i + ($path | length)):]] | any(test("(^|[ =])[.][.]?(/| |$)| -C |[$]([{]?PWD|[(])|`")) | not);
 '
 _kit_bun_hooks() { (cd "$CONFIG_SRC/hooks" && printf '%s\n' *.ts | jq -R . | jq -sc .); }
 
@@ -339,7 +342,7 @@ _kit_bun_hooks() { (cd "$CONFIG_SRC/hooks" && printf '%s\n' *.ts | jq -R . | jq 
 # command to / could break it; warn_hook_folder names those. Idempotent.
 start_hooks_from_root() {
   jq --arg home "$HOME" --arg cfg "$1" --argjson names "$(_kit_bun_hooks)" "$_AKA_BUN_HOOK_DEFS"'
-    def ours: norm as $c | any($names[]; ($cfg + "/hooks/" + .) as $p | $c | plain($p));
+    def ours: norm as $c | any($names[]; (($cfg | unquote) + "/hooks/" + .) as $p | $c | plain($p));
     if (.hooks|type)=="object" then
       .hooks |= map_values( if type=="array" then map(
         if type=="object" and (.hooks|type)=="array" then
@@ -356,12 +359,12 @@ warn_hook_folder() {
   local open _c
   open="$(jq -r --argjson names "$(_kit_bun_hooks)" '
     [ (.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects), (.statusLine | objects) ]
-    | map([.command, .args] | flatten | map(strings) | join(" ") | gsub("[\\x00-\\x1f\\x7f]"; " "))
+    | map([.command, .args] | flatten | map(strings) | join(" ") | gsub("[\\x00-\\x1f\\x7f-\\x{9f}]"; " "))
     | map(select( (startswith("cd / && ") | not) and test("bun")
-        and (. as $c | any($names[]; . as $n | $c | test("/hooks/" + ($n | gsub("[.]"; "[.]")) + "($|[^A-Za-z0-9_.])"))) ))
+        and (gsub("[\u0027\"\\\\]"; "") as $c | any($names[]; . as $n | $c | test("/hooks/" + ($n | gsub("[.]"; "[.]")) + "($|[^A-Za-z0-9_.])"))) ))
     | unique[]' "$1" 2>/dev/null)" || return 0
   [ -n "$open" ] || return 0
-  warn "Left unchanged in $1, and may still start in the session's folder (see 0.5.7 in CHANGELOG.md):"
+  warn "In $1 these commands may start in the session's folder. The installer changes only plain ones (see 0.5.7 in CHANGELOG.md):"
   printf '%s\n' "$open" | while IFS= read -r _c; do warn "  $_c"; done
 }
 

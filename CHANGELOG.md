@@ -13,6 +13,8 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
   no such warning. Secrets in a prompt are still left to ai-tc.
 - **The status line no longer waits for a git that does not answer.** git gets 5 seconds in all. When `git status` runs
   out of time or prints too much, the count of changed files shows as `*?`.
+- **The installer fixes hook commands from before 0.5.7 in a profile folder with an apostrophe in its name too.** It now
+  leaves a command with a part like `./x` or `--env-file=.env` alone, which starting from `/` would break, and names it.
 
 ## [0.5.7] Hooks start from the root folder
 

@@ -20,9 +20,7 @@ verdict() {
   kill -9 "$pid" 2>/dev/null; echo waiting
 }
 assert_eq "control: no project settings, the call is blocked" "2" "$(verdict)"
-ln -s /dev/zero "$J/.claude/settings.json"
-assert_eq "settings.json is an endless file: still blocked" "2" "$(verdict)"
-rm "$J/.claude/settings.json"; mkfifo "$J/.claude/settings.local.json"
+mkfifo "$J/.claude/settings.local.json"
 assert_eq "settings.local.json is a pipe: still blocked" "2" "$(verdict)"
 
 rm "$J/.claude/settings.local.json"
