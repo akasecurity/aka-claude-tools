@@ -8,6 +8,9 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Changed
+- The installer and the README say that ai-tc only warns about secrets until you choose block or redact in its setup.
+
 ### Fixed
 - **post-guard leaves a trace when one of its scans fails.** If the redaction pass or the injection scan throws, the output
   still passes through and the other scan still runs, and post-guard now prints one fixed line to stderr. The line is
