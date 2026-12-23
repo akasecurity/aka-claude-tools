@@ -8,7 +8,52 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.5.6] The guards now work on Linux
+
+### Security
+- **The guards now work on Linux.** From 0.1.1 through 0.5.5 the kit's bun hooks opened their input as `/dev/stdin`. Claude
+  Code passes it on a socket, which Linux cannot open by path, so command-guard, leak-guard, post-guard and
+  prompt-guard checked nothing there, mcp-guard blocked every MCP call, and rtk-safe and the status line got no input.
+  All of them now read file descriptor 0. macOS was not affected.
+- **When reading its input fails, a guard no longer stays silent.** command-guard, leak-guard and mcp-guard block the call
+  and say why and how to turn the guard off; post-guard and prompt-guard, which never block, show a notice.
+
+## [0.5.5] command-guard resilience and profile-root hardening
+
+### Security
+- **The guard hooks no longer take their profile from `CLAUDE_CONFIG_DIR`.** Whether ai-tc is installed (which turns
+  off some of the guards' own secret scans) and where the audit log is written were decided from `CLAUDE_CONFIG_DIR`
+  first. Environment set by a project's settings reaches hooks, so pointing it at a directory that only looked like an
+  ai-tc profile switched the scans off. Each hook now derives its profile from its own file location
+  (`<profile>/hooks/` or `<profile>/plugins/cache/…/hooks/`); from any other location ai-tc counts as absent and every
+  scan runs. The SessionStart integrity check resolves its profile the same way.
+
 ### Fixed
+- **command-guard falls back to the conservative checks if it throws.** An unexpected error inside the guard no longer
+  lets the command through unchecked; the built-in conservative checks run instead.
+
+### Changed
+- **command-guard is loaded once by a resident hook client** instead of being started for every command, which cuts the
+  per-command hook latency.
+
+## [0.5.4] leak-guard covers every SearXNG MCP tool
+
+### Fixed
+- **The web leak-guard now checks SearXNG MCP tools.** Its PreToolUse matcher `WebSearch|WebFetch|mcp__searxng__`
+  has only exact-match characters, so Claude Code read the bare `mcp__searxng__` as a tool name that matches nothing, and
+  SearXNG calls skipped the guard. The matcher is now `WebSearch|WebFetch|mcp__searxng__.*`; install and upgrade rewrite
+  the old registration (one registration, no double-fire). Hand-tuned matchers are left alone.
+
+## [0.5.3] command-guard temp and pkill guards
+
+### Fixed
+- **command-guard blocks globbed `rm` over the shared temp folders.** `rm`/`rmdir`/`unlink` and `find -delete` / `-exec rm`
+  are refused when a path in `/tmp`, `/var/tmp` or the per-user `/var/folders/*/*/T` (also `$TMPDIR`) globs in the root,
+  selects among its entries with a short or generic prefix (`tmp.*`, `t*`), or is the root itself, so other sessions on the
+  host keep their working directories. A distinctive own prefix (`/tmp/myrun-*`), a literal name, quoted globs and variables still pass.
+- **command-guard blocks BSD `pkill`/`pgrep` with a word after the first pattern (macOS only).** BSD option
+  parsing stops at the first pattern, so `pkill -f foo -u 501 --` treats `-u`, `501` and `--` as extra OR'd
+  patterns and matches almost every process. The block message says to put options first and join patterns with `|`.
 - **`install.sh --help` no longer installs.** `-h`/`--help` now prints usage and exits 0 before anything
   runs; previously the flag was ignored and the install went ahead. An unknown flag now prints usage and
   exits 2 instead of being silently ignored.
@@ -399,7 +444,10 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/claude-tools/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/akasecurity/claude-tools/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/akasecurity/claude-tools/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/akasecurity/claude-tools/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/akasecurity/claude-tools/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/akasecurity/claude-tools/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/akasecurity/claude-tools/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/akasecurity/claude-tools/compare/v0.4.1...v0.5.0

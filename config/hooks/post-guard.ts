@@ -39,7 +39,8 @@
  * unparseable stdin (or a body that isn't a usable JSON object), guard-core missing or
  * incompatible, or an unexpected error escaping the top level — it prints exactly ONE
  * stderr line saying so and passes the original tool output through unchanged; stdout stays
- * empty and it still exits 0. A failure in one sub-feature (ai-tc detection, the redaction
+ * empty and it still exits 0. When reading stdin itself fails, that notice goes out as a
+ * `systemMessage` on stdout instead, so the user sees it. A failure in one sub-feature (ai-tc detection, the redaction
  * pass, the injection scan, or the audit log) degrades that feature alone and stays silent,
  * rather than disabling the other passes too.
  * Requires: bun.
@@ -54,7 +55,7 @@ type Core = typeof import('./lib/guard-core.js');
 type RedactValueResult = ReturnType<Core['redactValue']>;
 
 const P = 'post-guard: ';
-// Printed exactly once, on the three failures that disable the WHOLE hook (see the file
+// Printed exactly once, on three of the failures that disable the WHOLE hook (see the file
 // doc's fail-state contract) — never on a sub-feature failure, which stays silent instead.
 const STDIN_FAIL_MSG = P + 'disabled — could not parse the hook input; original tool output passed through unchanged.';
 const CORE_FAIL_MSG = P + 'disabled — the guard-core library is missing or incompatible; original tool output passed through unchanged.';
@@ -222,30 +223,41 @@ function projectOpt(input: { cwd?: unknown }): { projectDir?: string } {
   return typeof input.cwd === 'string' && isAbsolute(input.cwd) ? { projectDir: input.cwd } : {};
 }
 
-// The profile this session runs in: ai-tc only counts if its hooks run here too.
+// The profile this hook belongs to: ai-tc only counts if its hooks run there too. Derived
+// from this file's own location only, never from the environment, so a session's env
+// cannot point ai-tc detection (or the audit log) at another directory:
+//   <profile>/hooks/<file>                                              -> [<profile>]
+//   <profile>/plugins/cache/<marketplace>/<name>/<version>/hooks/<file> -> [<profile>]
+// Any other location yields no root, which detectAitc reads as "ai-tc absent", so every
+// scan runs.
 function profileRoots(): string[] {
-  const env = process.env.CLAUDE_CONFIG_DIR;
-  if (env && env.startsWith('/')) return [env];
   const hooksDir = dirname(fileURLToPath(import.meta.url));
+  const cached = /^(\/.+)\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/hooks$/.exec(hooksDir);
+  if (cached) return [cached[1]];
   if (hooksDir.endsWith('/hooks') && !hooksDir.includes('/plugins/')) return [dirname(hooksDir)];
-  return [join(homedir(), '.claude')];
+  return [];
 }
 
 // True when THIS FILE is running from a Claude Code plugin install path
-// (…/plugins/cache/<marketplace>/<name>/<version>/hooks/…). Independent of profileRoots():
-// CLAUDE_CONFIG_DIR is checked FIRST there, so a plugin copy invoked inside a profile that
-// ALSO has the full kit installed (a real .aka-claude-tools-meta) would otherwise resolve to
-// that real profile and double-log every decision alongside that profile's own hooks. Audit
-// logging is disabled outright for a plugin install, never left to depend on whether the
-// active profile happens to carry a meta file.
+// (…/plugins/cache/<marketplace>/<name>/<version>/hooks/…). profileRoots() maps such a
+// copy to the profile holding that plugin cache, and that profile may ALSO have the full
+// kit installed (a real .aka-claude-tools-meta) whose own hooks log every decision; a
+// plugin copy logging too would double-log. Audit logging is disabled outright for a
+// plugin install, never left to depend on whether its profile happens to carry a meta file.
 function isPluginInstall(): boolean {
   return dirname(fileURLToPath(import.meta.url)).includes('/plugins/');
 }
 
 async function main(): Promise<void> {
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.log(JSON.stringify({ systemMessage: 'post-guard: the guard could not read its input, so this tool result was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without post-guard.' }));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+    parsed = JSON.parse(raw);
   } catch {
     console.error(STDIN_FAIL_MSG);
     return;
@@ -258,7 +270,7 @@ async function main(): Promise<void> {
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   // Not this hook's surface (a matcher misconfiguration, or a tool with no interesting
   // output field) — silent, exactly like every other silent path here. This is a
-  // configuration mismatch, not one of the three failures the file doc's contract covers.
+  // configuration mismatch, not one of the failures the file doc's contract covers.
   if (!isRedactTool(tool) && !isInjectionTool(tool)) return;
 
   let core: Core;

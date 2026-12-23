@@ -6,9 +6,9 @@
  *
  * Warns, never blocks: this hook is the inverse of the PreToolUse egress guards. It has
  * no rule to enforce and no call to deny — a human typed this prompt, so there is nothing
- * to fail closed against. It ALWAYS exits 0 and never prints its own error output; the
- * worst outcome of anything going wrong here is a missed warning, never a blocked prompt
- * and never a confusing error line in the transcript.
+ * to fail closed against. It ALWAYS exits 0; the worst outcome of anything going wrong
+ * here is a missed warning, never a blocked prompt. The one failure it reports is input it
+ * could not read at all, because then no prompt is ever checked.
  *
  * Detection is the vendored guard-core's scanPrompt (lib/guard-core.js): a regex marker
  * scan for prompt-injection phrasing ("ignore previous instructions", …), a credential
@@ -30,7 +30,8 @@
  * (that channel injects text into the model's context, which is the opposite of what a
  * human-facing warning should do) and never relying on stderr.
  *
- * FAIL STATES (all silent, all exit 0 — never blocks, never errors of its own):
+ * FAIL STATES (all exit 0 — never blocks; all silent except the first):
+ *   - Reading stdin fails → one `systemMessage` notice that the prompt was not checked.
  *   - guard-core missing, unloadable, incompatible (missing exports), or throwing →
  *     no warning, exit 0.
  *   - Unparseable stdin, a body that isn't a JSON object, or a missing/non-string
@@ -64,33 +65,43 @@ function projectOpt(input: { cwd?: unknown }): { projectDir?: string } {
   return typeof input.cwd === 'string' && isAbsolute(input.cwd) ? { projectDir: input.cwd } : {};
 }
 
-// The profile this session runs in: ai-tc only counts if its hooks run here too.
+// The profile this hook belongs to: ai-tc only counts if its hooks run there too. Derived
+// from this file's own location only, never from the environment, so a session's env
+// cannot point ai-tc detection (or the audit log) at another directory:
+//   <profile>/hooks/<file>                                              -> [<profile>]
+//   <profile>/plugins/cache/<marketplace>/<name>/<version>/hooks/<file> -> [<profile>]
+// Any other location yields no root, which detectAitc reads as "ai-tc absent", so every
+// scan runs.
 function profileRoots(): string[] {
-  const env = process.env.CLAUDE_CONFIG_DIR;
-  if (env && env.startsWith('/')) return [env];
   const hooksDir = dirname(fileURLToPath(import.meta.url));
+  const cached = /^(\/.+)\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/hooks$/.exec(hooksDir);
+  if (cached) return [cached[1]];
   if (hooksDir.endsWith('/hooks') && !hooksDir.includes('/plugins/')) return [dirname(hooksDir)];
-  return [join(homedir(), '.claude')];
+  return [];
 }
 
 // True when THIS FILE is running from a Claude Code plugin install path
-// (…/plugins/cache/<marketplace>/<name>/<version>/hooks/…). Independent of
-// profileRoots(): CLAUDE_CONFIG_DIR is checked FIRST there, so a plugin copy
-// invoked inside a profile that ALSO has the full kit installed (a real
-// .aka-claude-tools-meta) would otherwise resolve to that real profile and
-// double-log every decision alongside that profile's own hooks. Audit logging is
-// disabled outright for a plugin install, never left to depend on whether the
-// active profile happens to carry a meta file. (prompt-guard itself doesn't ship
-// in the plugin build today, but this keeps the four hooks' audit gating
-// identical and future-proofs it if that changes.)
+// (…/plugins/cache/<marketplace>/<name>/<version>/hooks/…). profileRoots() maps such a
+// copy to the profile holding that plugin cache, and that profile may ALSO have the full
+// kit installed (a real .aka-claude-tools-meta) whose own hooks log every decision; a
+// plugin copy logging too would double-log. Audit logging is disabled outright for a
+// plugin install, never left to depend on whether its profile happens to carry a meta file.
+// (prompt-guard itself doesn't ship in the plugin build today, but this keeps the
+// hooks' audit gating identical if that changes.)
 function isPluginInstall(): boolean {
   return dirname(fileURLToPath(import.meta.url)).includes('/plugins/');
 }
 
 async function main(): Promise<void> {
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.log(JSON.stringify({ systemMessage: 'prompt-guard: the guard could not read its input, so this prompt was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without prompt-guard.' }));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+    parsed = JSON.parse(raw);
   } catch {
     return;
   }
@@ -168,8 +179,8 @@ async function main(): Promise<void> {
   } catch { /* nothing we can do; still exit 0 below */ }
 }
 
-// Never blocks, never prints its own errors: every path — success, any recognised
-// failure, or an unexpected throw — ends the same way, exit 0 with no output of its own.
+// Never blocks: every path — success, any recognised failure, or an unexpected throw — ends
+// with exit 0, and a throw reaching here prints nothing.
 if (import.meta.main) {
   try {
     await main();
