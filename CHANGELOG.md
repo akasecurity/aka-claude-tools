@@ -8,6 +8,8 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.5.7] Hooks start from the root folder
+
 ### Security
 - **The full kit's hooks and status line no longer start in the session's folder.** Files in the repo you work in could
   change how a guard runs. Now they start from `/`. Who has to do something:
