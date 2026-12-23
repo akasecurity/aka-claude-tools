@@ -111,4 +111,17 @@ assert_eq "CLI bundle without the bun shebang refused (nonzero exit)" "1" "$rc"
 assert_eq "CLI bundle without the bun shebang left the vendored files unchanged" "$before" \
   "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
 
+printf '#!/usr/bin/env bun\n// not the pragma\n// fake guard-core-cli.js\n' > "$FAKE/dist/guard-core-cli.js"
+git -C "$FAKE" add dist/guard-core-cli.js && commit_fake "cli bundle without the pragma"
+rc="$(run_vendor)"
+assert_eq "CLI bundle without the // @bun pragma refused (nonzero exit)" "1" "$rc"
+assert_eq "CLI bundle without the // @bun pragma left the vendored files unchanged" "$before" \
+  "$(cat "$LIB/guard-core.js" "$TARGET/shared/lib/guard-core-cli.js" | shasum -a 256)"
+
+# ---- what is written for the CLI: licence header after the two lines, and its hash ----
+CLI="$TARGET/shared/lib/guard-core-cli.js"
+assert_eq "the vendored CLI keeps its first two lines" "$(printf '#!/usr/bin/env bun\n// @bun')" "$(head -2 "$CLI")"
+assert_lit "the vendored CLI carries the licence" "MIT License" "$CLI"
+assert_eq "the lock records the vendored CLI's hash" "$(shasum -a 256 "$CLI" | cut -d' ' -f1)" "$(jq -r .cliSha256 "$LIB/guard-core.lock.json")"
+
 t_summary

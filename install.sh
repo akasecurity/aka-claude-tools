@@ -97,6 +97,12 @@
 #                      statusLine) that are missing or changed, then suggests
 #                      re-running the installer. Exits 0 when nothing differs, 1 on
 #                      any drift. Same profile resolution as --audit-log.
+#   --keywords-refresh [PROFILE_DIR]
+#                      Build the keyword list for the installed trufflehog and place it in
+#                      one profile's hooks/lib, where its guards read it, then record it
+#                      in the integrity manifest. A list there that the manifest does not
+#                      vouch for is removed first. Same profile resolution as --audit-log.
+#                      `aka-claude-tools keywords refresh` runs this.
 
 set -euo pipefail
 
@@ -132,6 +138,9 @@ Flags:
   --audit [PROFILE_DIR]
                      Read-only: check one profile against its integrity manifest
                      (exit 0 clean, 1 on drift).
+  --keywords-refresh [PROFILE_DIR]
+                     Build the trufflehog keyword list for one profile's guards.
+                     Clones the trufflehog source from GitHub and runs Go code from it.
 
 Environment: CT_CONFIG_DIR (target profile dir), CT_ADDITIONS (comma-separated
 addition ids), CT_ALIAS (launcher name), CT_NONINTERACTIVE=1, NO_COLOR.
@@ -170,11 +179,13 @@ CT_AUDIT_MONTH="${CT_AUDIT_MONTH:-}"
 # invocation order. In every other mode a bare positional is ignored, never
 # captured; an unknown FLAG (anything starting with -) prints usage and exits 2.
 # `--audit [PROFILE_DIR]` takes the same optional positional, captured the same way.
+# `--keywords-refresh [PROFILE_DIR]` too.
 CT_AUDIT_MODE=0
+CT_KEYWORDS_MODE=0
 CT_AUDIT_PROFILE_ARG=""
 _audit_log_requested=0
 for _a in "$@"; do
-  case "$_a" in --audit-log|--audit) _audit_log_requested=1; break ;; esac
+  case "$_a" in --audit-log|--audit|--keywords-refresh) _audit_log_requested=1; break ;; esac
 done
 # `--month YYYY-MM` takes a value; a plain `for arg in "$@"` can't peek the next
 # token, so track "the previous arg was --month" across iterations instead.
@@ -193,6 +204,7 @@ for arg in "$@"; do
     --enumerate)       CT_ENUMERATE=1; export CT_NONINTERACTIVE=1 ;;
     --audit-log)       CT_AUDIT_LOG_MODE=1; export CT_NONINTERACTIVE=1 ;;
     --audit)           CT_AUDIT_MODE=1; export CT_NONINTERACTIVE=1 ;;
+    --keywords-refresh) CT_KEYWORDS_MODE=1; export CT_NONINTERACTIVE=1 ;;
     --month)           _prev_flag="--month" ;;
     -*)                printf 'install.sh: unknown flag: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
     *)                 [ "$_audit_log_requested" = "1" ] && CT_AUDIT_PROFILE_ARG="$arg" ;;
@@ -206,7 +218,8 @@ ensure_dep jq "jq (required)" 1
 # The claude-CLI check and the banner are installer chrome — skip them in --apply
 # (engine) mode, which is invoked programmatically and only needs jq.
 if [ "$CT_APPLY" != "1" ] && [ "$CT_ALIAS_MODE" != "1" ] && [ "$CT_DELETE_ALIAS" != "1" ] \
-   && [ "$CT_ENUMERATE" != "1" ] && [ "$CT_AUDIT_LOG_MODE" != "1" ] && [ "$CT_AUDIT_MODE" != "1" ]; then
+   && [ "$CT_ENUMERATE" != "1" ] && [ "$CT_AUDIT_LOG_MODE" != "1" ] && [ "$CT_AUDIT_MODE" != "1" ] \
+   && [ "$CT_KEYWORDS_MODE" != "1" ]; then
   command -v claude >/dev/null 2>&1 || warn "claude CLI not found on PATH — the alias will still be written, but install Claude Code to use it."
   # bun (the guard hooks) and trufflehog (the secret scans) are checked/offered when those
   # additions are selected — see the build step below.
@@ -2055,7 +2068,7 @@ apply_additions() {
   if [ "$_any_bun" != "1" ]; then
     rm -f "$config_dir/hooks/lib/guard-core.js" "$config_dir/hooks/lib/guard-core.d.ts" \
       "$config_dir/hooks/lib/guard-core.lock.json" "$config_dir/hooks/lib/audit.ts" \
-      "$config_dir/hooks/lib/managed-settings.jq"
+      "$config_dir/hooks/lib/managed-settings.jq" "$config_dir"/hooks/lib/trufflehog-keywords-*.json
     rmdir "$config_dir/hooks/lib" 2>/dev/null || true
   fi
 
@@ -2572,6 +2585,56 @@ integrity_audit_entry() {
   return 1
 }
 
+# ── --keywords-refresh entry: the trufflehog keyword list of one profile ─────────
+# The guards skip trufflehog for a text that holds none of its keywords. The kit ships
+# the keyword list of one trufflehog version; this builds the list for the installed one.
+# A list decides which texts are not scanned, so the guards read it only from their own
+# hooks/lib, and only a list this run built is recorded in the integrity manifest.
+#
+# guard-core keeps a list that is already there. One the manifest does not record, or
+# records with another hash, is therefore removed first and never adopted.
+#
+# bun runs from /, because it also loads a bunfig.toml and .env from the directory it is
+# started in. Exits with guard-core's code; 1 when the profile is not fit for a list.
+keywords_refresh_entry() {
+  local config_dir="${CT_AUDIT_PROFILE_ARG:-${CT_CONFIG_DIR:-$HOME/.claude}}"
+  config_dir="${config_dir/#\~/$HOME}"
+  case "$config_dir" in /*) ;; *) config_dir="$PWD/$config_dir" ;; esac
+  [ -d "$config_dir" ] || die "no such profile folder: $config_dir"
+  config_dir="$(cd "$config_dir" && pwd -P)"
+  local mf="$config_dir/.aka-integrity.json" lib="$config_dir/hooks/lib" f rel h rc=0 tmp
+  command -v bun >/dev/null 2>&1 || die "keywords refresh needs bun on PATH"
+  jq -e '.version == 1 and (.files | type) == "object"' "$mf" >/dev/null 2>&1 \
+    || die "$config_dir is not a profile this installer set up; name one: aka-claude-tools keywords refresh <profile folder>"
+  cmp -s "$CONFIG_SRC/hooks/lib/guard-core.js" "$lib/guard-core.js" \
+    || die "the guards in $config_dir are not this version's; re-run the installer for that profile first"
+
+  for f in "$lib"/trufflehog-keywords-*.json; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    rel="hooks/lib/${f##*/}"
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      h="$(sha256_file "$f")"
+      jq -e --arg k "$rel" --arg h "$h" '.files[$k] == $h' "$mf" >/dev/null 2>&1 && continue
+    fi
+    rm -f "$f"
+    warn "Removed a keyword list the installer did not record: $rel"
+  done
+
+  ( cd / && exec bun "$REPO_DIR/shared/lib/guard-core-cli.js" keywords refresh --dir "$lib" ) || rc=$?
+
+  # Every list left is one the manifest already vouched for or one just built.
+  tmp="$mf.tmp.$$"
+  if ! integrity_hash_files "$config_dir" "hooks/lib/trufflehog-keywords-" \
+       | jq --slurpfile m "$mf" '. as $lists | $m[0]
+           | .files |= (with_entries(select(.key | startswith("hooks/lib/trufflehog-keywords-") | not)) + $lists)' > "$tmp" \
+     || ! mv -f "$tmp" "$mf"; then
+    rm -f "$tmp"
+    warn "Could not record the keyword list; --audit will name it as unexpected."
+    [ "$rc" != 0 ] || rc=1
+  fi
+  return "$rc"
+}
+
 # Run the installer only when EXECUTED, not when SOURCED. Sourcing the script (with
 # its top-level definitions) lets the test suite reach the pure helpers above
 # (merge_settings, prune_hook_regs, setup_alias, …) without performing an install.
@@ -2584,5 +2647,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   elif [ "$CT_ENUMERATE" = "1" ];     then enumerate_entry
   elif [ "$CT_AUDIT_LOG_MODE" = "1" ]; then audit_log_entry
   elif [ "$CT_AUDIT_MODE" = "1" ];     then integrity_audit_entry
+  elif [ "$CT_KEYWORDS_MODE" = "1" ];  then keywords_refresh_entry
   else ct_main; fi
 fi

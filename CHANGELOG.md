@@ -8,7 +8,17 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Added
+- **`aka-claude-tools keywords refresh [profile folder]`** (`./install.sh --keywords-refresh`) builds the keyword list for
+  the installed trufflehog version, places it in the profile's `hooks/lib` and records it in the integrity manifest. A
+  list the manifest does not vouch for is removed first. Re-running the installer removes the list.
+
 ### Changed
+- **The guards no longer run trufflehog on every text.** A text of at most 8,000 bytes that holds none of trufflehog's
+  keywords, and nothing trufflehog would decode first, is not handed to it. The kit's own secret patterns still check every
+  text. This applies when a keyword list matches the installed trufflehog: the kit ships the one for 3.100.1. With any
+  other version every text is scanned as before, and a guard says so on stderr once a day. The guards count those scans
+  in `~/.cache/guard-core/prefilter-off.json`.
 - The installer and the README say that ai-tc only warns about secrets until you choose block or redact in its setup.
 
 ### Fixed

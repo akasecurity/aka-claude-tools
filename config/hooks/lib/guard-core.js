@@ -644,8 +644,41 @@ import { spawnSync as spawnSync2 } from "child_process";
 // src/egress/installed-version.ts
 import { randomBytes } from "crypto";
 import { spawnSync } from "child_process";
-import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { accessSync, closeSync as closeSync2, constants as constants2, openSync as openSync2, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { delimiter, join, resolve } from "path";
+
+// src/egress/own-file.ts
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "fs";
+function withOwnFile(file, maxBytes, use) {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    const uid = process.getuid?.();
+    if (!st.isFile() || st.size > maxBytes || uid !== undefined && st.uid !== uid || (st.mode & 18) !== 0)
+      throw new Error("not a small file of this user");
+    return use(fd, st);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+function readRegularFile(file, maxBytes) {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes)
+      throw new Error("not a regular file of that size");
+    return readFileSync(fd, "utf8");
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readFileSync(fd, "utf8"));
+
+// src/egress/installed-version.ts
 function findBinary(name, pathVar) {
   for (const dir of (pathVar ?? "").split(delimiter)) {
     if (!dir)
@@ -653,7 +686,7 @@ function findBinary(name, pathVar) {
     const candidate = resolve(dir, name);
     try {
       if (statSync(candidate).isFile()) {
-        accessSync(candidate, constants.X_OK);
+        accessSync(candidate, constants2.X_OK);
         return candidate;
       }
     } catch {}
@@ -676,10 +709,7 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
     return memo.version;
   const file = join(process.env.TMPDIR || "/tmp", `aka-trufflehog-version-${process.getuid?.() ?? 0}.json`);
   try {
-    const own = lstatSync(file);
-    if (!own.isFile() || own.uid !== (process.getuid?.() ?? own.uid) || (own.mode & 18) !== 0)
-      throw new Error("untrusted cache file");
-    const c = JSON.parse(readFileSync(file, "utf8"));
+    const c = JSON.parse(readOwnFile(file, 64 * 1024));
     if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && typeof c.version === "string") {
       memo = { key, version: c.version };
       return c.version;
@@ -694,16 +724,16 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
     let fd;
     let created = false;
     try {
-      fd = openSync(tmp, "wx", 384);
+      fd = openSync2(tmp, "wx", 384);
       created = true;
       writeFileSync(fd, JSON.stringify({ path, mtimeMs: st.mtimeMs, size: st.size, version }));
-      closeSync(fd);
+      closeSync2(fd);
       fd = undefined;
       renameSync(tmp, file);
     } catch {
       if (fd !== undefined)
         try {
-          closeSync(fd);
+          closeSync2(fd);
         } catch {}
       if (created)
         try {
@@ -716,7 +746,7 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
 
 // src/egress/keyword-lists.ts
 import { randomBytes as randomBytes2 } from "crypto";
-import { closeSync as closeSync2, constants as constants2, fstatSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
+import { closeSync as closeSync3, mkdirSync, openSync as openSync3, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { homedir } from "os";
 import { isAbsolute, join as join2 } from "path";
 
@@ -1822,12 +1852,14 @@ function mayContainSecret(text, list = SHIPPED_KEYWORDS) {
 }
 
 // src/egress/keyword-lists.ts
+var MAX_LIST_BYTES = 8 * 1024 * 1024;
 var VERSION_RE = /^\d+\.\d+\.\d+$/;
-function keywordCacheDir() {
+function counterDir() {
   const xdg = process.env.XDG_CACHE_HOME;
   return join2(xdg && isAbsolute(xdg) ? xdg : join2(homedir(), ".cache"), "guard-core");
 }
-var keywordCacheFile = (version) => join2(keywordCacheDir(), `trufflehog-keywords-${version}.json`);
+var keywordListDir = () => import.meta.dirname;
+var keywordFile = (dir, version) => join2(dir, `trufflehog-keywords-${version}.json`);
 var nonNegInt = (v) => Number.isInteger(v) && v >= 0;
 var lowerWord = (k) => typeof k === "string" && k.length > 0 && !/[A-Z]/.test(k);
 function parseList(raw, version) {
@@ -1852,45 +1884,37 @@ function parseList(raw, version) {
   return { version, keywords: c.keywords, ...refinedOwners ? { refinedOwners } : {} };
 }
 var cached = new Map;
-function keywordsForVersion(version) {
+function keywordsForVersion(version, dir = keywordListDir()) {
   if (version === SHIPPED_KEYWORDS.version)
     return SHIPPED_KEYWORDS;
   if (!VERSION_RE.test(version))
     return null;
-  let fd;
+  const file = keywordFile(dir, version);
   try {
-    fd = openSync2(keywordCacheFile(version), constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
-    const st = fstatSync(fd);
-    const uid = process.getuid?.();
-    if (!st.isFile() || uid !== undefined && st.uid !== uid || (st.mode & 18) !== 0)
-      return null;
-    const id = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
-    const hit = cached.get(version);
-    if (hit?.id === id)
-      return hit.list;
-    let list = null;
-    try {
-      list = parseList(readFileSync2(fd, "utf8"), version);
-    } catch {}
-    cached.set(version, { id, list });
-    return list;
+    return withOwnFile(file, MAX_LIST_BYTES, (fd, st) => {
+      const id = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+      const hit = cached.get(file);
+      if (hit?.id === id)
+        return hit.list;
+      let list = null;
+      try {
+        list = parseList(readFileSync2(fd, "utf8"), version);
+      } catch {}
+      cached.set(file, { id, list });
+      return list;
+    });
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined)
-      try {
-        closeSync2(fd);
-      } catch {}
   }
 }
 var warnedFor = new Set;
 function notePrefilterOff(version, now = new Date) {
   try {
-    const dir = keywordCacheDir();
+    const dir = counterDir();
     const file = join2(dir, "prefilter-off.json");
     let prev = null;
     try {
-      const p = JSON.parse(readFileSync2(file, "utf8"));
+      const p = JSON.parse(readOwnFile(file, 64 * 1024));
       if (p && p.version === version && nonNegInt(p.count) && typeof p.firstSeen === "string" && typeof p.lastSeen === "string")
         prev = p;
     } catch {}
@@ -1907,17 +1931,17 @@ function notePrefilterOff(version, now = new Date) {
     let fd;
     let created = false;
     try {
-      fd = openSync2(tmp, "wx", 384);
+      fd = openSync3(tmp, "wx", 384);
       created = true;
       writeFileSync2(fd, JSON.stringify(next) + `
 `);
-      closeSync2(fd);
+      closeSync3(fd);
       fd = undefined;
       renameSync2(tmp, file);
     } catch {
       if (fd !== undefined)
         try {
-          closeSync2(fd);
+          closeSync3(fd);
         } catch {}
       if (created)
         try {
@@ -1928,10 +1952,11 @@ function notePrefilterOff(version, now = new Date) {
 }
 
 // src/egress/scanner.ts
-var trufflehogScanner = (text) => {
+var trufflehogScanner = (text) => scan(text);
+function scan(text, listDir) {
   const version = installedTrufflehogVersion();
   if (version) {
-    const list = keywordsForVersion(version);
+    const list = keywordsForVersion(version, listDir);
     if (list && !mayContainSecret(text, list))
       return "clean";
     if (!list)
@@ -1941,7 +1966,7 @@ var trufflehogScanner = (text) => {
   if (r.error)
     return "unavailable";
   return (r.stdout || "").includes('"DetectorName"') ? "found" : "clean";
-};
+}
 // src/egress/notices.ts
 var EGRESS_NOTICES = [
   { match: /\bcurl\b.*?(?:-d\b|--data(?:-[a-z]+)?\b|-X[ \t]*POST\b)/i, note: "curl HTTP upload (POST / --data)" },
@@ -2309,8 +2334,9 @@ function rewrite(command) {
   return null;
 }
 // src/aitc/detect.ts
-import { existsSync, readdirSync, readFileSync as readFileSync3 } from "fs";
+import { existsSync, readdirSync } from "fs";
 import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+var MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 var DEFAULT_ROOTS = {
   claude: [".claude"],
   codex: [".codex"],
@@ -2362,7 +2388,7 @@ function detectAitc(harness, opts) {
   });
   const readFile = opts.readFile ?? ((p) => {
     try {
-      return readFileSync3(p, "utf-8");
+      return readRegularFile(p, MAX_SETTINGS_BYTES);
     } catch {
       return null;
     }

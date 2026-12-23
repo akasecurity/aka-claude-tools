@@ -354,7 +354,19 @@ This is the Claude Code kit. A Codex counterpart is in the works, plus an agent
 [`rtk`](https://github.com/rtk-ai/rtk) for the rewrite addition. The installer checks each
 and offers to install it (with your consent) via your package manager. macOS or Linux.
 
-If a guard warns that the trufflehog prefilter is off and says to run `guard-core keywords refresh`, run `aka-claude-tools keywords refresh`; it needs `bun`, `git`, `go` and `trufflehog` on your PATH.
+The guards skip trufflehog for a text that holds none of its keywords, using a keyword list for one
+trufflehog version. With another version installed they run trufflehog on every text, which is slower, and
+warn `trufflehog prefilter off` once a day. To build the list for your version:
+
+```bash
+npx @akasecurity/claude-tools keywords refresh <profile folder>   # default: ~/.claude
+```
+
+With Homebrew or a global install the command is `aka-claude-tools keywords refresh`; from a checkout,
+`./install.sh --keywords-refresh`. It needs `bun`, `git`, `go` and `trufflehog` on your PATH, clones the
+trufflehog source from GitHub and runs Go code from it. The list goes into the profile's `hooks/lib` and is
+covered by the integrity check. Re-running the installer removes it, so refresh again afterwards. The guards
+of the plugin install have no such command and keep running trufflehog on every text.
 
 ## Acknowledgments
 

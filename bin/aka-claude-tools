@@ -24,12 +24,14 @@ if ! bun --version >/dev/null 2>&1; then
   done
 fi
 
-# `keywords ...` goes to the vendored guard-core CLI (e.g. `keywords refresh`, which
-# rebuilds the trufflehog keyword list the egress scan prefilter reads); every other
-# argument goes to the installer.
+# `keywords refresh [profile folder]` builds the trufflehog keyword list for that
+# profile's guards; every other argument goes to the installer unchanged.
 if [ "${1:-}" = "keywords" ]; then
-  command -v bun >/dev/null 2>&1 || { echo "aka-claude-tools keywords needs bun on PATH" >&2; exit 127; }
-  exec bun "$pkg_dir/shared/lib/guard-core-cli.js" "$@"
+  if [ "${2:-}" != "refresh" ] || [ "$#" -gt 3 ] || [[ "${3:-}" == -* ]]; then
+    echo "usage: aka-claude-tools keywords refresh [profile folder]" >&2; exit 2
+  fi
+  shift 2
+  exec "$pkg_dir/install.sh" --keywords-refresh "$@"
 fi
 
 exec "$pkg_dir/install.sh" "$@"

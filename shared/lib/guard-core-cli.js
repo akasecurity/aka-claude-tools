@@ -26,10 +26,14 @@
  * SOFTWARE.
  */
 
+// src/cli.ts
+import { existsSync } from "fs";
+import { isAbsolute as isAbsolute2, join as join5 } from "path";
+
 // src/egress/keywords-refresh.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { randomBytes as randomBytes2 } from "crypto";
-import { closeSync as closeSync3, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, openSync as openSync3, renameSync as renameSync3, rmSync as rmSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "fs";
+import { closeSync as closeSync4, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, openSync as openSync4, renameSync as renameSync3, rmSync as rmSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import { dirname, join as join4 } from "path";
 
@@ -1803,8 +1807,28 @@ function checkTrufflehogCorpus(opts) {
 // src/egress/installed-version.ts
 import { randomBytes } from "crypto";
 import { spawnSync as spawnSync2 } from "child_process";
-import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { accessSync, closeSync as closeSync2, constants as constants2, openSync as openSync2, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { delimiter, join as join2, resolve } from "path";
+
+// src/egress/own-file.ts
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "fs";
+function withOwnFile(file, maxBytes, use) {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    const uid = process.getuid?.();
+    if (!st.isFile() || st.size > maxBytes || uid !== undefined && st.uid !== uid || (st.mode & 18) !== 0)
+      throw new Error("not a small file of this user");
+    return use(fd, st);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readFileSync(fd, "utf8"));
+
+// src/egress/installed-version.ts
 function findBinary(name, pathVar) {
   for (const dir of (pathVar ?? "").split(delimiter)) {
     if (!dir)
@@ -1812,7 +1836,7 @@ function findBinary(name, pathVar) {
     const candidate = resolve(dir, name);
     try {
       if (statSync(candidate).isFile()) {
-        accessSync(candidate, constants.X_OK);
+        accessSync(candidate, constants2.X_OK);
         return candidate;
       }
     } catch {}
@@ -1835,10 +1859,7 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
     return memo.version;
   const file = join2(process.env.TMPDIR || "/tmp", `aka-trufflehog-version-${process.getuid?.() ?? 0}.json`);
   try {
-    const own = lstatSync(file);
-    if (!own.isFile() || own.uid !== (process.getuid?.() ?? own.uid) || (own.mode & 18) !== 0)
-      throw new Error("untrusted cache file");
-    const c = JSON.parse(readFileSync(file, "utf8"));
+    const c = JSON.parse(readOwnFile(file, 64 * 1024));
     if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && typeof c.version === "string") {
       memo = { key, version: c.version };
       return c.version;
@@ -1853,16 +1874,16 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
     let fd;
     let created = false;
     try {
-      fd = openSync(tmp, "wx", 384);
+      fd = openSync2(tmp, "wx", 384);
       created = true;
       writeFileSync(fd, JSON.stringify({ path, mtimeMs: st.mtimeMs, size: st.size, version }));
-      closeSync(fd);
+      closeSync2(fd);
       fd = undefined;
       renameSync(tmp, file);
     } catch {
       if (fd !== undefined)
         try {
-          closeSync(fd);
+          closeSync2(fd);
         } catch {}
       if (created)
         try {
@@ -1874,15 +1895,12 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
 }
 
 // src/egress/keyword-lists.ts
-import { closeSync as closeSync2, constants as constants2, fstatSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
-import { homedir } from "os";
+import { closeSync as closeSync3, mkdirSync, openSync as openSync3, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { isAbsolute, join as join3 } from "path";
+var MAX_LIST_BYTES = 8 * 1024 * 1024;
 var VERSION_RE = /^\d+\.\d+\.\d+$/;
-function keywordCacheDir() {
-  const xdg = process.env.XDG_CACHE_HOME;
-  return join3(xdg && isAbsolute(xdg) ? xdg : join3(homedir(), ".cache"), "guard-core");
-}
-var keywordCacheFile = (version) => join3(keywordCacheDir(), `trufflehog-keywords-${version}.json`);
+var keywordListDir = () => import.meta.dirname;
+var keywordFile = (dir, version) => join3(dir, `trufflehog-keywords-${version}.json`);
 var nonNegInt = (v) => Number.isInteger(v) && v >= 0;
 var lowerWord = (k) => typeof k === "string" && k.length > 0 && !/[A-Z]/.test(k);
 function parseList(raw, version) {
@@ -1907,35 +1925,27 @@ function parseList(raw, version) {
   return { version, keywords: c.keywords, ...refinedOwners ? { refinedOwners } : {} };
 }
 var cached = new Map;
-function keywordsForVersion(version) {
+function keywordsForVersion(version, dir = keywordListDir()) {
   if (version === SHIPPED_KEYWORDS.version)
     return SHIPPED_KEYWORDS;
   if (!VERSION_RE.test(version))
     return null;
-  let fd;
+  const file = keywordFile(dir, version);
   try {
-    fd = openSync2(keywordCacheFile(version), constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
-    const st = fstatSync(fd);
-    const uid = process.getuid?.();
-    if (!st.isFile() || uid !== undefined && st.uid !== uid || (st.mode & 18) !== 0)
-      return null;
-    const id = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
-    const hit = cached.get(version);
-    if (hit?.id === id)
-      return hit.list;
-    let list = null;
-    try {
-      list = parseList(readFileSync2(fd, "utf8"), version);
-    } catch {}
-    cached.set(version, { id, list });
-    return list;
+    return withOwnFile(file, MAX_LIST_BYTES, (fd, st) => {
+      const id = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+      const hit = cached.get(file);
+      if (hit?.id === id)
+        return hit.list;
+      let list = null;
+      try {
+        list = parseList(readFileSync2(fd, "utf8"), version);
+      } catch {}
+      cached.set(file, { id, list });
+      return list;
+    });
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined)
-      try {
-        closeSync2(fd);
-      } catch {}
   }
 }
 var warnedFor = new Set;
@@ -1979,16 +1989,16 @@ function writeAtomic(file, body) {
   let fd;
   let created = false;
   try {
-    fd = openSync3(tmp, "wx", 384);
+    fd = openSync4(tmp, "wx", 384);
     created = true;
     writeFileSync3(fd, body);
-    closeSync3(fd);
+    closeSync4(fd);
     fd = undefined;
     renameSync3(tmp, file);
   } catch (e) {
     if (fd !== undefined)
       try {
-        closeSync3(fd);
+        closeSync4(fd);
       } catch {}
     if (created)
       try {
@@ -2009,7 +2019,7 @@ var fail = (line) => {
   process.stderr.write(`guard-core: ${line}
 `);
 };
-function keywordsRefresh() {
+function keywordsRefresh(dir = keywordListDir()) {
   const pathVar = process.env.PATH;
   const binary = findBinary("trufflehog", pathVar);
   if (!binary) {
@@ -2021,8 +2031,9 @@ function keywordsRefresh() {
     fail(`could not read the version of ${binary}`);
     return REFRESH_EXIT.error;
   }
-  if (keywordsForVersion(version)) {
-    say(`keywords for trufflehog ${version} already current (${version === SHIPPED_KEYWORDS.version ? "shipped list" : keywordCacheFile(version)})`);
+  const file = keywordFile(dir, version);
+  if (keywordsForVersion(version, dir)) {
+    say(`keywords for trufflehog ${version} already current (${version === SHIPPED_KEYWORDS.version ? "shipped list" : file})`);
     return REFRESH_EXIT.written;
   }
   const git = findBinary("git", pathVar);
@@ -2053,7 +2064,6 @@ ${main_go_default}`);
       fail(`keyword check failed for trufflehog ${version}: missed ${r.missed.length}, findings ${r.findings.length}, ` + `binary findings on positives ${r.positiveFindings}; nothing written`);
       return REFRESH_EXIT.checkFailed;
     }
-    const file = keywordCacheFile(version);
     writeAtomic(file, JSON.stringify({
       version,
       source,
@@ -2062,7 +2072,7 @@ ${main_go_default}`);
       check: { positives: r.positives, missed: 0, negativesReplayed: r.negativesReplayed, findings: 0 }
     }) + `
 `);
-    if (!keywordsForVersion(version))
+    if (!keywordsForVersion(version, dir))
       throw new Error(`${file} was written but is not accepted as a keyword list`);
     say(`wrote keywords for trufflehog ${version}: ${keywords.length} keywords; check ${r.positives} positives, 0 missed, ` + `${r.negativesReplayed} negatives, 0 findings (${file})`);
     return REFRESH_EXIT.written;
@@ -2080,11 +2090,21 @@ ${main_go_default}`);
 }
 
 // src/cli.ts
-var USAGE = `usage: guard-core keywords refresh
+var USAGE = `usage: guard-core keywords refresh [--dir <absolute path of the folder guard-core.js is in>]
 `;
 function main(argv) {
-  if (argv.length === 2 && argv[0] === "keywords" && argv[1] === "refresh")
-    return keywordsRefresh();
+  const [noun, verb, flag, dir, ...rest] = argv;
+  if (noun === "keywords" && verb === "refresh" && rest.length === 0) {
+    if (flag === undefined)
+      return keywordsRefresh();
+    if (flag === "--dir" && dir !== undefined && isAbsolute2(dir)) {
+      if (existsSync(join5(dir, "guard-core.js")))
+        return keywordsRefresh(dir);
+      process.stderr.write(`guard-core: guard-core.js is not in ${dir}, so no guard would read a list there; nothing written
+`);
+      return REFRESH_EXIT.error;
+    }
+  }
   process.stderr.write(USAGE);
   return 2;
 }
