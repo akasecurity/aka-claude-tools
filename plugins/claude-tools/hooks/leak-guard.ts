@@ -42,9 +42,10 @@
  *   - Org sidecar missing / unparseable / malformed / bad-regex → org tier INACTIVE
  *     (it is opt-in); a bad config is a loud WARNING, never a silent skip or a crash.
  *   - Config drifted from the compiled sidecar → advisory STALE warning, never blocks.
- *   - Unparseable stdin → fail open, but LOUDLY (stderr). (The old bash version warned +
- *     allowed only on a missing jq — its one fail-open; under bun there is no jq, so the
- *     equivalent fail-open is an unparseable hook input.)
+ *   - Reading stdin fails → FAIL CLOSED: the request was never seen, so it is blocked, loudly.
+ *   - Unparseable stdin → fail open, but LOUDLY (stderr). (The old bash version's one fail-open
+ *     was a missing jq; under bun the equivalent is an unparseable hook input.) Empty stdin →
+ *     allow, silently.
  * Requires: bun.
  */
 import { readFileSync } from 'fs';
@@ -164,8 +165,13 @@ function coreUnavailable(): never {
 
 async function main(): Promise<void> {
   let input: HookInput;
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.error('egress blocked (leak-guard): the guard could not read its input, so this request was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without leak-guard.');
+    process.exit(2);
+  }
   try {
-    const raw = readFileSync('/dev/stdin', 'utf-8');
     if (!raw.trim()) process.exit(0);
     input = JSON.parse(raw);
   } catch {

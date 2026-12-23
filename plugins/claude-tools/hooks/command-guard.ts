@@ -36,7 +36,8 @@
  *   - Trusted-bootstrap sidecar missing → no exemptions, silent. Unreadable, corrupt, or
  *     wrong shape → no exemptions, loud warning. Stale sourceHash → exemptions still apply,
  *     loud warning to re-run the installer. Never a crash.
- *   - Unparseable stdin → fail open, but loudly (stderr).
+ *   - Reading stdin fails → block: the command was never seen. Unparseable stdin → fail open, but
+ *     loudly (stderr). Empty stdin → allow, silently.
  *   - Any unexpected error → fail open, loudly.
  * Requires: bun.
  */
@@ -663,7 +664,11 @@ export async function run(raw: string, env: HookEnv): Promise<{ code: 0 | 2; std
 
 if (import.meta.main) {
   let raw = '';
-  try { raw = readFileSync('/dev/stdin', 'utf-8'); } catch { /* unreadable stdin parses as empty: allowed */ }
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.error(P + '🚨 BLOCKED (command-guard): the guard could not read its input, so this command was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without command-guard.');
+    process.exit(2);
+  }
   const r = await run(raw, process.env);
   if (r.stderr) process.stderr.write(r.stderr);
   process.exit(r.code);
