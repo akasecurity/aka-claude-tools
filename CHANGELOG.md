@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.6.0] The guards run trufflehog less often
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 ### Added
 - **`aka-claude-tools keywords refresh [profile folder]`** (`./install.sh --keywords-refresh`) builds the keyword list for
   the installed trufflehog version, places it in the profile's `hooks/lib` and records it in the integrity manifest. A
@@ -500,7 +505,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.5...v0.5.6
