@@ -500,7 +500,10 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/claude-tools/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...HEAD
+[0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/akasecurity/claude-tools/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/akasecurity/claude-tools/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/akasecurity/claude-tools/compare/v0.5.2...v0.5.3
