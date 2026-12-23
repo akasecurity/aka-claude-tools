@@ -74,7 +74,7 @@ interface State {
   effort: string;
   dirName: string;
   ctxPct: number;
-  git: { isRepo: boolean; repo: string; branch: string; dirty: number;
+  git: { isRepo: boolean; repo: string; branch: string; dirty: number | null; // null: git gave no answer
          ahead: number; behind: number; stash: number; worktree: string };
   pr: { number: string; state: string };
   usage: { has: boolean; five: number; week: number | null; fiveReset: string; weekReset: string;
@@ -243,7 +243,7 @@ const pipe = (): string => ` ${AKA_DIM}│${RESET} `;
 function gitSegment(g: State['git'], dirName: string): string {
   if (!g.isRepo) return `${AKA_MUTED}${dirName}${RESET}`;
   let s = `${AKA_TEXT}${g.repo}${RESET}${AKA_DIM}/${RESET}${AKA_CYAN}${g.branch}${RESET}`;
-  if (g.dirty > 0) s += ` ${SEV_WARN}*${g.dirty}${RESET}`;
+  if (g.dirty !== 0) s += ` ${SEV_WARN}*${g.dirty ?? '?'}${RESET}`;
   if (g.ahead > 0 || g.behind > 0) s += ` ${AKA_DIM}↑${g.ahead} ↓${g.behind}${RESET}`;
   if (g.stash > 0) s += ` ${AKA_DIM}stash:${g.stash}${RESET}`;
   if (g.worktree) s += ` ${AKA_DIM}wt:${g.worktree}${RESET}`;
@@ -280,7 +280,7 @@ export function render(state: State): string {
               `${pipe()}${AKA_LAVENDER}${state.modelShort}${RESET}\n`;
     if (g.isRepo) {
       out += `${AKA_CYAN}${g.branch}${RESET}`;
-      if (g.dirty > 0) out += ` ${SEV_WARN}*${g.dirty}${RESET}`;
+      if (g.dirty !== 0) out += ` ${SEV_WARN}*${g.dirty ?? '?'}${RESET}`;
       out += '\n';
     }
     return out;
@@ -456,12 +456,14 @@ export function writeSidecar(input: HookInput, dirEnv: string | undefined, now =
   } catch { return null; }
 }
 
-// Run a subprocess with an argv array (no shell) and return trimmed stdout, or '' on error.
-function run(cmd: string, args: string[], cwd?: string): string {
+// Run a subprocess with an argv array (no shell) and return trimmed stdout, '' when it
+// fails, null when it was stopped (timeout, too much output) or could not start.
+function tryRun(cmd: string, args: string[], cwd?: string, timeout?: number): string | null {
   try {
-    return execFileSync(cmd, args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch { return ''; }
+    return execFileSync(cmd, args, { cwd, timeout, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (e) { return ((e as { status?: number | null }).status ?? 0) > 0 ? '' : null; } // bun: 0 with too much output
 }
+const run = (cmd: string, args: string[]): string => tryRun(cmd, args) ?? '';
 
 // curl --max-time 3 → fetch with an AbortController timeout. null on any failure.
 async function getJSON(url: string, opts: RequestInit = {}, ms = 3000): Promise<any> {
@@ -550,27 +552,31 @@ function detectWidth(): number {
 
 // ── gather: git ──
 function gatherGit(cwd: string): State['git'] {
+  // git waits without end on some files a repo can hold, such as a pipe named .gitignore.
+  const end = Date.now() + 5000; // for all calls together
+  const git = (...args: string[]): string | null => tryRun('git', args, cwd, Math.max(1, end - Date.now()));
   const blank = { isRepo: false, repo: '', branch: '', dirty: 0, ahead: 0, behind: 0, stash: 0, worktree: '' };
-  // `git rev-parse --git-dir` exits non-zero outside a repo → run() returns ''.
-  if (!run('git', ['rev-parse', '--git-dir'], cwd)) return blank;
+  // `git rev-parse --git-dir` exits non-zero outside a repo → ''.
+  if (!git('rev-parse', '--git-dir')) return blank;
 
-  const branch = run('git', ['branch', '--show-current'], cwd) || 'detached';
+  const branch = git('branch', '--show-current') || 'detached';
   // Repo name: from the origin remote (the canonical name), else the working-tree folder.
-  const remote = run('git', ['config', '--get', 'remote.origin.url'], cwd);
+  const remote = git('config', '--get', 'remote.origin.url');
   let repo: string;
   if (remote) {
     repo = remote.replace(/\/+$/, '').split('/').pop()!.replace(/\.git$/, '');
   } else {
-    const top = run('git', ['rev-parse', '--show-toplevel'], cwd);
+    const top = git('rev-parse', '--show-toplevel');
     repo = top ? top.split('/').pop()! : '';
   }
   if (!repo) repo = '?';
 
   // Count lines like `wc -l` (number of newline-terminated lines; empty → 0).
   const lineCount = (s: string): number => (s === '' ? 0 : s.split('\n').length);
-  const stashCount = lineCount(run('git', ['stash', 'list'], cwd));
-  const dirty = lineCount(run('git', ['status', '--porcelain'], cwd));
-  const sync = run('git', ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], cwd);
+  const stashCount = lineCount(git('stash', 'list') ?? '');
+  const status = git('status', '--porcelain');
+  const dirty = status === null ? null : lineCount(status);
+  const sync = git('rev-list', '--left-right', '--count', 'HEAD...@{u}');
   let ahead = 0, behind = 0;
   if (sync) { const [a, b] = sync.split(/\s+/); ahead = toInt(a); behind = toInt(b); }
 
