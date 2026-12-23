@@ -1505,7 +1505,8 @@ apply_additions() {
     for ((_i=0; _i<${#_want[@]}; _i++)); do
       _aid="${_want[$_i]}"
       [ -z "$_aid" ] && continue
-      printf '%s\n' "$_known" | grep -qxF -- "$_aid" || die "CT_ADDITIONS: unknown addition id: $_aid"
+      # not a pipe into grep -q: that stops at the first match, and pipefail then reports printf's SIGPIPE
+      case $'\n'"$_known"$'\n' in *$'\n'"$_aid"$'\n'*) ;; *) die "CT_ADDITIONS: unknown addition id: $_aid" ;; esac
       _sel_ids="${_sel_ids}${_aid} "
     done
     isay "  ${C_DIM}Additions from \$CT_ADDITIONS:${C_RST}${_sel_ids}"
