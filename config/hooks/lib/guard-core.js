@@ -706,8 +706,9 @@ function findBinary(name, pathVar) {
   }
   return null;
 }
+var VERSION_TIMEOUT_MS = 5000;
 var memo;
-function installedTrufflehogVersion(pathVar = process.env.PATH) {
+function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS) {
   const path = findBinary("trufflehog", pathVar);
   if (!path)
     return null;
@@ -723,12 +724,12 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
   const file = join(process.env.TMPDIR || "/tmp", `aka-trufflehog-version-${process.getuid?.() ?? 0}.json`);
   try {
     const c = JSON.parse(readOwnFile(file, 64 * 1024));
-    if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && typeof c.version === "string") {
+    if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && /^\d+\.\d+\.\d+$/.test(c.version)) {
       memo = { key, version: c.version };
       return c.version;
     }
   } catch {}
-  const r = spawnSync(path, ["--version", "--no-update"], { encoding: "utf-8" });
+  const r = spawnSync(path, ["--version", "--no-update"], { encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
   const out = r.status === 0 ? `${r.stdout ?? ""}${r.stderr ?? ""}` : "";
   const version = /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? null;
   memo = { key, version };
@@ -1965,8 +1966,9 @@ function notePrefilterOff(version, now = new Date) {
 }
 
 // src/egress/scanner.ts
+var SCAN_TIMEOUT_MS = 15000;
 var trufflehogScanner = (text) => scan(text);
-function scan(text, listDir) {
+function scan(text, listDir, timeoutMs = SCAN_TIMEOUT_MS) {
   const version = installedTrufflehogVersion();
   if (version) {
     const list = keywordsForVersion(version, listDir);
@@ -1975,10 +1977,10 @@ function scan(text, listDir) {
     if (!list)
       notePrefilterOff(version);
   }
-  const r = spawnSync2("trufflehog", ["stdin", "--json", "--no-update", "--no-verification"], { input: text, encoding: "utf-8" });
-  if (r.error)
-    return "unavailable";
-  return (r.stdout || "").includes('"DetectorName"') ? "found" : "clean";
+  const r = spawnSync2("trufflehog", ["stdin", "--json", "--no-update", "--no-verification"], { input: text, encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
+  if ((r.stdout || "").includes('"DetectorName"'))
+    return "found";
+  return r.error || r.status !== 0 ? "unavailable" : "clean";
 }
 // src/egress/notices.ts
 var EGRESS_NOTICES = [
@@ -2009,7 +2011,7 @@ var REASONS = {
 };
 var block = (rule, notices, reason = REASONS[rule], detail) => ({ kind: "block", rule, reason, notices, ...detail === undefined ? {} : { detail } });
 function scannerNotice() {
-  return { level: "warn", code: "scanner-unavailable", message: "trufflehog not installed; secret detection degraded to regex tiers." };
+  return { level: "warn", code: "scanner-unavailable", message: "trufflehog is not installed or could not finish the scan; secret detection degraded to regex tiers." };
 }
 function orgNotices(org, notices) {
   if (org?.stale)

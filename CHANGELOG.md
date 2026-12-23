@@ -14,15 +14,21 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
   list the manifest does not vouch for is removed first. Re-running the installer removes the list.
 
 ### Changed
-- **The guards no longer run trufflehog on every text they scan.** A text of at most 8,000 bytes that holds none of
-  trufflehog's keywords, and nothing trufflehog would decode first, is not handed to it. A few very common keywords, such
-  as `github` or `https://`, count only together with a value in the shape of a matching secret. The kit's own secret
-  patterns still check every text the guards scan. This applies to the kit and the plugin when a keyword list matches the
-  installed trufflehog: both ship the one for 3.100.1. With any other version the guards run trufflehog on every text they
-  scan, as before, and say so on stderr once a day. They count those scans in
-  `~/.cache/guard-core/prefilter-off.json`.
+- **The guards no longer run trufflehog on every outbound command and web query they scan.** One of at most 8,000 bytes
+  that holds none of trufflehog's keywords, and nothing trufflehog would decode first, is not handed to it. A few very
+  common keywords, such as `github` or `https://`, count only together with a value in the shape of a matching secret.
+  The kit's own secret patterns still check every text the guards scan. This applies to the kit and the plugin when a
+  keyword list matches the installed trufflehog: both ship the one for 3.100.1. With any other version trufflehog gets
+  every outbound command and web query the guards scan, as before, and a guard says so on stderr once a day. The guards
+  count those scans in `~/.cache/guard-core/prefilter-off.json`.
 - **A project settings file that cannot be read counts as turning ai-tc off,** also one over 8 MB, so the guards keep
   scanning for secrets there. It was ignored before.
+
+### Fixed
+- **A guard no longer waits without end for a trufflehog that does not answer.** The scan gets 15 seconds, and the version
+  check before it 5. If trufflehog had found a secret by then, the command or web query is blocked. If not, a guard warns
+  and the other checks decide.
+- **A guard warns when trufflehog stops with an error.** The text counted as clean before, without a word.
 
 ## [0.5.8] Fixes for the installer, the status line and prompt-guard
 

@@ -71,7 +71,7 @@ const BLOCK_MSG: Record<RuleId, (server: string) => string> = {
 };
 const NOTICE_MSG: Record<string, string> = {
   // Not emitted while the scanner is pinned to 'clean'; kept for completeness.
-  'scanner-unavailable': 'warn — trufflehog not installed; secret detection degraded to the regex tiers (org markers and shared key shapes).',
+  'scanner-unavailable': 'warn — trufflehog is not installed or could not finish the scan; secret detection degraded to the regex tiers (org markers and shared key shapes).',
   'org-stale': 'warn — aka-claude-tools.config changed since install; the org-marker tier is using the last-compiled patterns. Re-run the installer to recompile them.',
   'org-pattern-invalid': 'warn — the compiled org-marker pattern is not a valid regex; org-marker tier skipped. Re-run the installer.',
 };
