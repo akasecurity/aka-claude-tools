@@ -8,7 +8,7 @@
 //
 // Run directly: `bun tests/guard-server.test.ts` (test_guard_server.sh wraps it for run.sh).
 // Sandboxes live under /tmp, not $TMPDIR, so a socket path fits a unix socket address.
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { socketPath, runDir } from '../config/hooks/guard-server.ts';
 
@@ -42,17 +42,17 @@ function newHome(): string {
 }
 
 type Out = { code: number | null; stderr: string; stdout: string };
-async function launch(dir: string, guard: string, input: string, home: string, extra: Record<string, string> = {}): Promise<Out> {
+async function launch(dir: string, guard: string, input: string | number, home: string, extra: Record<string, string> = {}): Promise<Out> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, PATH: `${shim}:${process.env.PATH}`, ...extra };
   delete env.CLAUDE_CONFIG_DIR;
   if (extra.CT_GUARD_SERVER === undefined) delete env.CT_GUARD_SERVER;
   const p = Bun.spawn(['/bin/sh', join(dir, 'bun-hook-launch.sh'), join(dir, `${guard}.ts`)], {
-    stdin: new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe', env,
+    stdin: typeof input === 'number' ? input : new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe', env,
   });
   const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, stderr, stdout };
 }
-const oneshot = (dir: string, guard: string, input: string, home: string) => launch(dir, guard, input, home, { CT_GUARD_SERVER: '0' });
+const oneshot = (dir: string, guard: string, input: string | number, home: string) => launch(dir, guard, input, home, { CT_GUARD_SERVER: '0' });
 const same = (a: Out, b: Out) => a.code === b.code && a.stderr === b.stderr && a.stdout === b.stdout;
 const show = (a: Out, b: Out) => `served ${JSON.stringify(a).slice(0, 300)}\n        one-shot ${JSON.stringify(b).slice(0, 300)}`;
 
@@ -67,8 +67,8 @@ async function warm(dir: string, guard: string, home: string): Promise<boolean> 
   return false;
 }
 
-/** A served call, its one-shot twin, and whether the served call started a bun. */
-async function compare(dir: string, guard: string, input: string, home: string) {
+/** A served call, its one-shot twin, and whether the served call started a bun. A number is a descriptor to use as stdin. */
+async function compare(dir: string, guard: string, input: string | number, home: string) {
   const before = bunStarts();
   const served = await launch(dir, guard, input, home);
   const started = bunStarts() - before;
@@ -127,6 +127,21 @@ try {
     r = await compare(live, 'command-guard', cmd, home);
     ok('300 KiB command-guard payload: served == one-shot (a block)', same(r.served, r.one) && r.one.code === 2, show(r.served, r.one));
     ok('300 KiB command-guard payload: served', r.started === 0, `${r.started}`);
+  }
+
+  // Input that cannot be read (a directory as stdin) is not an empty input: with a server up, each
+  // guard still gives its own answer to it.
+  {
+    const home = newHome();
+    ok('a server comes up for the unreadable-input cases', await warm(live, 'command-guard', home));
+    const fd = openSync('/', 'r');
+    for (const [guard, code] of [['command-guard', 2], ['leak-guard', 2], ['mcp-guard', 2], ['post-guard', 0]] as const) {
+      const r = await compare(live, guard, fd, home);
+      ok(`unreadable input, ${guard}: same answer as one-shot`, same(r.served, r.one), show(r.served, r.one));
+      ok(`unreadable input, ${guard}: exit ${code}, and it says so`,
+        r.served.code === code && (r.served.stderr + r.served.stdout).includes('could not read its input'), JSON.stringify(r.served).slice(0, 300));
+    }
+    closeSync(fd);
   }
 
   // 3. Fail-open: whatever is on the socket, the call gets the one-shot answer.

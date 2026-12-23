@@ -9,8 +9,13 @@
 # Plain perl with no modules on the fast path, so a call costs about one process start.
 my ($bun, $guard) = @ARGV;
 binmode STDIN; binmode STDOUT; binmode STDERR;
-my $q = do { local $/; <STDIN> };
-$q = '' unless defined $q;
+my $q = '';
+while (1) {
+  my $n = sysread(STDIN, $q, 65536, length $q);
+  # Input that cannot be read is not an empty input: the guard gets the same stdin and gives its own answer.
+  if (!defined $n) { exec { $bun } $bun, $guard; exit_inactive(); }
+  last if $n == 0;
+}
 
 # Run the guard the old way, with the input on a fresh pipe; bun's exit status is the hook's.
 sub fallback {
