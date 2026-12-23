@@ -157,7 +157,7 @@ Prefer a visual tour? See the [what's-inside carousel](media/decks/whats-inside.
 | `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, and credentials being shipped out. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
 | `mcp-guard` | Applies your MCP server allow/deny lists (`CT_MCP_ALLOW` / `CT_MCP_DENY`) and blocks MCP tool inputs carrying anything shaped like a secret. It runs on every MCP call, so it checks key shapes and your org markers only; trufflehog stays on the Bash and web egress guards, for latency. The plugin install scans only; the lists come with the full kit. | on |
 | `post-guard` | Redacts anything shaped like a secret from what a file read, a web fetch, a web search, or an MCP tool call returns, rewriting the output before the model sees it — a PostToolUse hook, so it rewrites rather than blocks. Also warns, via Claude Code's `systemMessage` channel and to the model itself as additional context (never blocks), when fetched, searched, or MCP-returned content carries a prompt-injection phrase like "ignore previous instructions". An MCP resource block's own text is scanned like any other text; only image data and a resource's binary blob field are never scanned. | on |
-| `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
+| `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to text with the shape of a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
 | `rtk-safe` | Compresses supported standalone commands, including `grep`/`rg`. Native flags, exit codes and regex dialect are preserved, but long result sets are **summarized**: you get the first ~25 matches plus an exact count of what was hidden and a `rtk recall` handle to retrieve it. Requires stable [`rtk`](https://github.com/rtk-ai/rtk) ≥ 0.49.0; otherwise leaves commands unchanged. Leaves `head`, `-h`/`--help`, and anything with a shell operator or substitution untouched, and preserves project scripts and interpreter selection. `rg`'s auto-approval requires `command-guard`. | on |
 | `statusline` | A status bar with live context-fill and rate-limit gauges. | on |
 | `shell-audit` | On-demand, read-only scan of your shell startup for hardcoded creds, risky hooks, and stale aliases. | on |
@@ -363,9 +363,9 @@ The guards skip trufflehog for a text of at most 8,000 bytes that holds nothing 
 keywords, and nothing it would decode first. A few keywords that ordinary text is full of, such as `github` or
 `https://`, count only together with a value in the shape of a matching secret. The kit's own secret patterns
 check every text the guards scan. This needs a keyword list for the installed trufflehog version, and the kit
-and the plugin ship the one for 3.100.1. With another version trufflehog gets every outbound command and web
-query the guards scan, which is slower, and a guard warns `trufflehog prefilter off` once a day. The warning
-says to run `guard-core keywords refresh`; in this kit the command that builds the list for your version is:
+and the plugin ship the one for 3.101.0. With another version trufflehog gets every outbound command and web
+query the guards scan. That is slower, but no check is lost. A guard then warns `trufflehog prefilter off` once
+a day. In this kit, the `keywords refresh` command it names is:
 
 ```bash
 npx @akasecurity/claude-tools keywords refresh <profile folder>   # default: ~/.claude
@@ -375,7 +375,7 @@ With Homebrew or a global install the command is `aka-claude-tools keywords refr
 `./install.sh --keywords-refresh`. It needs `bun`, `git`, `go` and `trufflehog` on your PATH, clones the
 trufflehog source from GitHub and runs Go code from it. The list goes into the profile's `hooks/lib` and is
 covered by the integrity check. Re-running the installer removes it, so refresh again afterwards. The plugin
-install has no such command: with a trufflehog version other than 3.100.1 trufflehog gets every outbound
+install has no such command: with a trufflehog version other than 3.101.0 trufflehog gets every outbound
 command and web query its guards scan.
 
 ## Acknowledgments
