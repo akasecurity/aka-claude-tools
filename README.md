@@ -50,7 +50,7 @@ adds the guardrails for the obvious foot-guns:
 
 Nineteen small pieces, eleven on by default and eight opt-in. Each stands alone. Take what you want.
 
-**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching on egress. It does not detect PII, PHI, or cardholder data, and it does not redact. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. The two compose: posture from claude-tools, detection from ai-tc.
+**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching on egress. It does not detect PII, PHI, or cardholder data, and it does not redact. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from claude-tools, detection from ai-tc.
 
 ## Quick start
 
