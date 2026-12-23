@@ -25,7 +25,9 @@
 #     scanned, so it can't be corrupted
 #   - a WebSearch injection marker is caught in a hit's TITLE, not just the synopsis
 # and the exactly-one-stderr-line contract on internal failure (stdin parse failure,
-# core missing) — never blocking, never leaking extra lines, and no stdout either way.
+# core missing) — never blocking, never leaking extra lines, and no stdout either way;
+# and one fixed stderr line for each scan (redaction, injection) that throws, without the
+# error text and without stopping the other scan.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 command -v bun >/dev/null 2>&1 || { echo "SKIP: bun not installed"; exit 0; }
@@ -359,5 +361,35 @@ expect_err_exact "stdin null: exactly the disabled message" "$STDIN_MSG"
 expect_exit "stdin is an array: exit 0" 0 "$h" '[1,2,3]'
 expect_no_stdout "stdin is an array: no stdout"
 expect_err_exact "stdin is an array: exactly the disabled message" "$STDIN_MSG"
+
+echo "one scan fails: one fixed stderr line, the other scan still runs, exit 0:"
+# throwing_core <hooks-dir> <export> — the real guard-core with one export that throws.
+throwing_core() {
+  mv "$1/lib/guard-core.js" "$1/lib/guard-core-real.js"
+  printf "export * from './guard-core-real.js';\nexport function %s() { throw new Error('error-text-marker'); }\n" "$2" > "$1/lib/guard-core.js"
+}
+REDACT_MSG='post-guard: redaction failed — this output was not fully checked for secrets.'
+INJECT_MSG='post-guard: injection scan failed — this output was not fully checked for injection markers.'
+h3="$(fresh_hooks redact-throws)"; throwing_core "$h3" redactValue
+expect_exit "redaction throws: exit 0" 0 "$h3" "$read_secret"
+expect_no_stdout "redaction throws: no stdout"
+expect_err_exact "redaction throws: exactly the failure line, no error text" "$REDACT_MSG"
+expect_exit "redaction throws, injection present: exit 0" 0 "$h3" "$webfetch_injection"
+expect_err "redaction throws, injection present: failure line" "$REDACT_MSG"
+expect_injection_stdout "redaction throws: the injection scan still warns"
+
+h4="$(fresh_hooks inject-throws)"; throwing_core "$h4" injectionMarkers
+expect_exit "injection scan throws: exit 0" 0 "$h4" "$webfetch_secret"
+expect_err "injection scan throws: failure line" "$INJECT_MSG"
+if grep -qF 'error-text-marker' "$tmp/err"; then echo "  FAIL injection scan throws: error text on stderr"; fails=$((fails+1)); else echo "  ok   injection scan throws: no error text"; fi
+if jq -e '.hookSpecificOutput.updatedToolOutput' "$tmp/out" >/dev/null 2>&1; then echo "  ok   injection scan throws: the redaction still ships"
+else echo "  FAIL injection scan throws: no rewrite: $(cat "$tmp/out")"; fails=$((fails+1)); fi
+
+h5="$(fresh_hooks both-throw)"; throwing_core "$h5" redactValue
+printf "export function injectionMarkers() { throw new Error('error-text-marker'); }\n" >> "$h5/lib/guard-core.js"
+expect_exit "both scans throw: exit 0" 0 "$h5" "$webfetch_secret"
+expect_no_stdout "both scans throw: no stdout"
+expect_err_exact "both scans throw: exactly the two failure lines" "$REDACT_MSG
+$INJECT_MSG"
 
 [ "$fails" = 0 ] && echo PASS || { echo "FAIL: $fails check(s)"; exit 1; }
