@@ -46,7 +46,7 @@ import { createHash } from 'crypto';
 import { dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
-import type { BootstrapRule, OrgTier, RuleId } from './lib/guard-core.js';
+import type { BootstrapRule, OrgTier, RuleId, SecretScanner } from './lib/guard-core.js';
 
 const P = '[aka-claude-tools SECURITY] ';
 type HookEnv = Record<string, string | undefined>;
@@ -497,7 +497,7 @@ function coreUnavailable(command: string, say: Say): never {
   exit(0);
 }
 
-async function main(raw: string, env: HookEnv, say: Say, seen: { command?: string }): Promise<never> {
+async function main(raw: string, env: HookEnv, say: Say, seen: { command?: string }, scanner?: SecretScanner): Promise<never> {
   let input: HookInput | null | undefined;
   try { input = readInput(raw); } catch {
     // Fail open, but loudly — this is the sole Bash guard; surface the miss.
@@ -564,7 +564,7 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   let d: ReturnType<Core['evaluateBash']>;
   try {
     patterns = core.parsePatterns(loadPatternsRaw());
-    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap };
+    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap, ...(scanner ? { scanner } : {}) };
     const hd = splitDataHeredocs(command);
     if (!hd.hasData) {
       d = core.evaluateBash(command, ctx);
@@ -640,14 +640,15 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
 class Exit { constructor(readonly code: 0 | 2) {} }
 function exit(code: 0 | 2): never { throw new Exit(code); }
 
-/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR is the only key read).
+/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR is the only key read). `scanner` stands in for the trufflehog scan
+ * (the guard server passes one that only notes that a scan is needed).
  * Returns the exit code (0 allow, 2 block) and the stderr text the hook would print. Never throws. */
-export async function run(raw: string, env: HookEnv): Promise<{ code: 0 | 2; stderr: string }> {
+export async function run(raw: string, env: HookEnv, scanner?: SecretScanner): Promise<{ code: 0 | 2; stderr: string }> {
   const lines: string[] = [];
   const say: Say = (line) => { lines.push(line); };
   let code: 0 | 2 = 0;
   const seen: { command?: string } = {};
-  try { await main(raw, env, say, seen); } catch (e) {
+  try { await main(raw, env, say, seen, scanner); } catch (e) {
     if (e instanceof Exit) code = e.code;
     else if (seen.command === undefined) {
       // An unexpected throw before the command is known: degrade loudly and allow (exit 0).

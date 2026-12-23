@@ -7,8 +7,8 @@ D=plugins/claude-tools
 # manifest present with correct name + version
 [[ "$(jq -r .name "$D/.claude-plugin/plugin.json")" == aka-claude-tools ]] || { echo "FAIL name"; fails=1; }
 [[ "$(jq -r .version "$D/.claude-plugin/plugin.json")" == "$(cat VERSION)" ]] || { echo "FAIL version"; fails=1; }
-# the three guards + launcher + preflight are present
-for f in command-guard.ts leak-guard.ts mcp-guard.ts bun-hook-launch.sh preflight.sh; do
+# the guards + launcher + preflight + the resident guard server and its client are present
+for f in command-guard.ts leak-guard.ts mcp-guard.ts post-guard.ts bun-hook-launch.sh preflight.sh guard-server.ts guard-client.pl; do
   [[ -f "$D/hooks/$f" ]] || { echo "FAIL missing $f"; fails=1; }
 done
 # rtk-safe is installer-only (needs a permissions allowlist a plugin can't apply) — must NOT ship

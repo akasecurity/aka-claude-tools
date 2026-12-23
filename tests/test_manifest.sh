@@ -26,9 +26,10 @@ for cat in skills hooks commands workflows; do
     [ -e "$entry" ] || continue
     # Shared support dirs + plugin-build assets back the additions but aren't deployable
     # additions themselves (lib = guards' secret-patterns corpus; bun-hook-launch.sh +
-    # preflight.sh = plugin-only scripts consumed by tools/build-plugin.sh;
+    # preflight.sh + guard-server.ts + guard-client.pl = plugin-only scripts consumed by
+    # tools/build-plugin.sh;
     # integrity-check.ts = an internal hook install.sh places with any bun hook). Skip them.
-    case "$(basename "$entry")" in lib|bun-hook-launch.sh|preflight.sh|integrity-check.ts) continue ;; esac
+    case "$(basename "$entry")" in lib|bun-hook-launch.sh|preflight.sh|guard-server.ts|guard-client.pl|integrity-check.ts) continue ;; esac
     rel="$cat/$(basename "$entry")"
     if printf '%s\n' "$declared" | grep -qxF "$rel"; then
       pass "shipped file is declared: $rel"
