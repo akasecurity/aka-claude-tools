@@ -2657,7 +2657,8 @@ integrity_audit_entry() {
 # records with another hash, is therefore removed first and never adopted.
 #
 # bun runs from /, because it also loads a bunfig.toml and .env from the directory it is
-# started in. Exits with guard-core's code; 1 when the profile is not fit for a list.
+# started in. GOWORK=off, because go also reads a go.work file in any folder above the
+# source it builds. Exits with guard-core's code; 1 when the profile is not fit for a list.
 keywords_refresh_entry() {
   local config_dir="${CT_AUDIT_PROFILE_ARG:-${CT_CONFIG_DIR:-$HOME/.claude}}"
   config_dir="${config_dir/#\~/$HOME}"
@@ -2682,7 +2683,7 @@ keywords_refresh_entry() {
     warn "Removed a keyword list the installer did not record: $rel"
   done
 
-  ( cd / && exec bun "$REPO_DIR/shared/lib/guard-core-cli.js" keywords refresh --dir "$lib" ) || rc=$?
+  ( cd / && exec env GOWORK=off bun "$REPO_DIR/shared/lib/guard-core-cli.js" keywords refresh --dir "$lib" ) || rc=$?
 
   # Every list left is one the manifest already vouched for or one just built.
   tmp="$mf.tmp.$$"

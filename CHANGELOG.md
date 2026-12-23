@@ -15,10 +15,13 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ### Changed
 - **The guards no longer run trufflehog on every text.** A text of at most 8,000 bytes that holds none of trufflehog's
-  keywords, and nothing trufflehog would decode first, is not handed to it. The kit's own secret patterns still check every
-  text. This applies when a keyword list matches the installed trufflehog: the kit ships the one for 3.100.1. With any
-  other version every text is scanned as before, and a guard says so on stderr once a day. The guards count those scans
-  in `~/.cache/guard-core/prefilter-off.json`.
+  keywords, and nothing trufflehog would decode first, is not handed to it. A few very common keywords, such as `github`
+  or `https://`, count only together with a value in the shape of a matching secret. The kit's own secret patterns still
+  check every text. This applies to the kit and the plugin when a keyword list matches the installed trufflehog: both ship
+  the one for 3.100.1. With any other version every text is scanned as before, and a guard says so on stderr once a day.
+  The guards count those scans in `~/.cache/guard-core/prefilter-off.json`.
+- **A project settings file that cannot be read counts as turning ai-tc off,** also one over 8 MB, so the guards keep
+  scanning for secrets there. It was ignored before.
 
 ### Fixed
 - **prompt-guard warns about encoded shell commands with ai-tc enabled too.** It skipped that check there, and ai-tc has

@@ -54,7 +54,7 @@ cp -R "$REPO_ROOT/bin" "$REPO_ROOT/config" "$REPO_ROOT/shared" "$REPO_ROOT/insta
 cat >"$KIT/shared/lib/guard-core-cli.js" <<'JS'
 import { existsSync, writeFileSync } from 'fs';
 const [noun, verb, flag, dir] = process.argv.slice(2);
-console.log(`CLI ${noun} ${verb} ${flag} ${dir} cwd=${process.cwd()}`);
+console.log(`CLI ${noun} ${verb} ${flag} ${dir} cwd=${process.cwd()} gowork=${process.env.GOWORK};`);
 if (process.env.STUB_RC) process.exit(Number(process.env.STUB_RC));
 const file = `${dir}/trufflehog-keywords-9.9.9.json`;
 if (!existsSync(file)) writeFileSync(file, '{"built":true}\n');
@@ -71,7 +71,8 @@ printf 'preload = ["./evil.ts"]\n' >"$EVIL/bunfig.toml"
 printf 'await Bun.write("%s/preloaded", "x");\n' "$SB" >"$EVIL/evil.ts"
 
 ( cd "$EVIL" && refresh "$P" ); assert_eq "refresh exits 0" "0" "$?"
-assert_lit "refresh: builds into the profile's hooks/lib, from /" "CLI keywords refresh --dir $LIB cwd=/" "$OUT"
+assert_lit "refresh: builds into the profile's hooks/lib, from /, without a go.work file" \
+  "CLI keywords refresh --dir $LIB cwd=/ gowork=off;" "$OUT"
 assert_eq  "refresh: a bunfig.toml in the caller's folder is not loaded" "no" "$([ -e "$SB/preloaded" ] && echo yes || echo no)"
 assert_eq  "refresh: the list is recorded with its hash" "$(shasum -a 256 "$LIST" | awk '{print $1}')" \
   "$(jq -r '.files["hooks/lib/trufflehog-keywords-9.9.9.json"]' "$MF")"
@@ -97,11 +98,13 @@ assert_lit "an edited hook is still drift after a refresh" "changed: hooks/comma
 assert_lit "a forged sidecar is still drift after a refresh" "unexpected: hooks/lib/forged.json" "$SB/audit"
 inst "secure-settings command-guard"
 
-# A failed build keeps guard-core's exit code and records nothing.
+# A failed build keeps guard-core's exit code, and the record of the list it removed goes too.
+refresh "$P"; assert_file "a recorded list is there before the build fails" "$LIST"
 printf '{"built":false}\n' >"$LIST"
 STUB_RC=5 refresh "$P"; assert_eq "a failed build passes its exit code on" "5" "$?"
 assert_eq "and leaves no list" "no" "$([ -e "$LIST" ] && echo yes || echo no)"
 audit; assert_eq "and no drift" "0" "$?"
+assert_eq "and the manifest names no list" "" "$(jq -r '.files | keys[] | select(contains("trufflehog-keywords"))' "$MF")"
 
 # Folders that must not get a list.
 refresh "$SB/nowhere"; assert_eq "no such folder: exit 1" "1" "$?"
