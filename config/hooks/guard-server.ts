@@ -2,7 +2,7 @@
 // aka-claude-tools:managed-hook — plugin guard server. Safe to delete.
 /**
  * guard-server.ts — a resident process that runs the plugin's guard hooks (command-guard,
- * leak-guard, mcp-guard, post-guard) for guard-client.pl, so a hook call does not start bun and
+ * mcp-guard, post-guard) for guard-client.pl, so a hook call does not start bun and
  * load the guard and guard-core every time. It is only an accelerator: the client runs
  * `bun <guard>.ts` itself whenever it gets no complete answer from here.
  *
@@ -10,15 +10,16 @@
  * $HOME/.aka-claude-tools/run (owner-only directory, owner-only socket), never on a port, and
  * answers one request per connection:
  *
- *   request   CT-HOOK 1 <guard>\n D <hooks dir>\n H <home>\n [E PATH <value>\n] P <length>\n <payload>
+ *   request   CT-HOOK 1 <guard>\n D <hooks dir>\n H <home>\n P <length>\n <payload>
  *   response  OK <exit code> <stderr bytes> <stdout bytes>\n <stderr><stdout>
  *             FALLBACK\n          (not run here; the client runs the guard itself)
  *
- * Requests run one at a time, each with the caller's PATH (command-guard and leak-guard look up
- * trufflehog through it). A request for another hooks directory or HOME, a payload over the
- * size limit, a full queue, a malformed frame, or guard files changed on disk since this server
- * loaded them get FALLBACK; on the last, the server also exits so the next call starts a fresh
- * one. It exits after IDLE_MS without a request and, at the next idle moment, after MAX_AGE_MS.
+ * Requests run one at a time, so nothing slow runs here: a call that gets as far as trufflehog
+ * (an outbound command) gets FALLBACK, and the guard the client then runs looks up
+ * and runs trufflehog with the caller's environment and prints guard-core's own lines. A request
+ * for another hooks directory or HOME, a payload over the size limit, a full queue, a malformed
+ * frame, or guard files changed on disk since this server loaded them get FALLBACK too; on the
+ * last, the server also exits so the next call starts a fresh one. It exits after IDLE_MS without a request and, at the next idle moment, after MAX_AGE_MS.
  *
  * Usage (from guard-client.pl): bun guard-server.ts --daemonize <socket path>
  */
@@ -33,7 +34,7 @@ const IDLE_MS = 10 * 60_000;
 const MAX_AGE_MS = 6 * 60 * 60_000;
 const READ_TIMEOUT_MS = 2_000;
 const MAX_QUEUED = 16;
-const GUARDS = ['command-guard', 'leak-guard', 'mcp-guard', 'post-guard'] as const;
+const GUARDS = ['command-guard', 'mcp-guard', 'post-guard'] as const;
 type Guard = (typeof GUARDS)[number];
 type Result = { code: number; stderr: string; stdout?: string };
 
@@ -57,7 +58,7 @@ export function socketPath(home: string, hooksDir: string): string {
   return join(runDir(home), `g-${fnv1a32(hooksDir)}.sock`);
 }
 
-export type Request = { guard: string; dir: string; home: string; path: string | undefined; payload: string };
+export type Request = { guard: string; dir: string; home: string; payload: string };
 export type Parsed = { kind: 'incomplete' } | { kind: 'invalid' } | { kind: 'request'; request: Request };
 
 /** Parses what has arrived so far; `incomplete` means more bytes may complete it. */
@@ -76,20 +77,18 @@ export function parseRequest(data: Buffer): Parsed {
   if (!m) return { kind: 'invalid' };
   let dir: string | undefined;
   let home: string | undefined;
-  let path: string | undefined;
   for (;;) {
     const l = line();
     if (l === null) return data.length - offset > 64 * 1024 ? { kind: 'invalid' } : { kind: 'incomplete' };
     if (l.startsWith('D ')) dir = l.slice(2);
     else if (l.startsWith('H ')) home = l.slice(2);
-    else if (l.startsWith('E PATH ')) path = l.slice(7);
     else if (l.startsWith('P ')) {
       const n = Number(l.slice(2));
       if (!/^\d+$/.test(l.slice(2)) || !Number.isSafeInteger(n) || n > MAX_PAYLOAD_BYTES) return { kind: 'invalid' };
       if (dir === undefined || home === undefined) return { kind: 'invalid' };
       if (data.length - offset < n) return { kind: 'incomplete' };
       if (data.length - offset > n) return { kind: 'invalid' };
-      return { kind: 'request', request: { guard: m[1], dir, home, path, payload: data.toString('utf8', offset, offset + n) } };
+      return { kind: 'request', request: { guard: m[1], dir, home, payload: data.toString('utf8', offset, offset + n) } };
     } else return { kind: 'invalid' };
   }
 }
@@ -113,11 +112,15 @@ function signature(): string {
   }).join('|');
 }
 
-/** Runs one guard in this process, as the script would for `payload` on stdin. */
-async function runGuard(guard: Guard, payload: string): Promise<Result> {
+/** Runs one guard in this process, as the script would for `payload` on stdin; null when the call
+ * needs trufflehog, whatever the guard answered without it. */
+async function runGuard(guard: Guard, payload: string): Promise<Result | null> {
   const mod = await import(join(hooksDir, `${guard}.ts`));
-  if (guard === 'command-guard') return mod.run(payload, process.env);
-  return mod.run(() => payload);
+  let needsScan = false;
+  const scanner = () => { needsScan = true; return 'clean' as const; };
+  const r: Result = guard === 'command-guard' ? await mod.run(payload, process.env, scanner)
+    : await mod.run(() => payload, scanner);
+  return needsScan ? null : r;
 }
 
 function isLive(path: string): Promise<boolean> {
@@ -147,10 +150,11 @@ async function serve(sock: string): Promise<void> {
     unlinkSync(sock);
   }
 
-  // Load the guards and guard-core now, so the first call is already warm.
+  // Load the guards and guard-core now, so the first call is already warm. The signature comes
+  // first: a file replaced while they load retires this server at the first call.
+  const loaded = signature();
   for (const g of GUARDS) { try { await import(join(hooksDir, `${g}.ts`)); } catch { /* the call falls back */ } }
   try { await import(join(hooksDir, 'lib/guard-core.js')); } catch { /* the guards report it per call */ }
-  const loaded = signature();
   const ownDir = realpathSync(hooksDir);
   const dirOk = new Map<string, boolean>();
   const sameDir = (d: string): boolean => {
@@ -207,15 +211,12 @@ async function serve(sock: string): Promise<void> {
       }
       queued += 1;
       chain = chain.then(async () => {
-        const saved = process.env.PATH;
         try {
-          if (req.path === undefined) delete process.env.PATH; else process.env.PATH = req.path;
           const r = await runGuard(req.guard as Guard, req.payload);
-          answer(okResponse(r));
+          answer(r ? okResponse(r) : FALLBACK);
         } catch {
           answer(FALLBACK);
         } finally {
-          if (saved === undefined) delete process.env.PATH; else process.env.PATH = saved;
           queued -= 1;
           if (queued === 0 && Date.now() - startedAt > MAX_AGE_MS) stop();
         }

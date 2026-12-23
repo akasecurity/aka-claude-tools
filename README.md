@@ -119,8 +119,8 @@ not a bare sandbox. Prefer a walkthrough? See the [safe-setup carousel](media/de
 - **One resident guard process.** Where `perl` is available, the plugin keeps the guards loaded in
   one bun process per installed plugin copy (a unix socket under `~/.aka-claude-tools/run/`,
   readable only by you) instead of starting bun for every tool call; it exits after 10 idle
-  minutes. Any call it can't answer runs the guard the usual way. `CT_GUARD_SERVER=0` in the
-  environment turns it off.
+  minutes. A web query (leak-guard), an outbound command, which may need a trufflehog scan, and any
+  call it can't answer run the guard the usual way. `CT_GUARD_SERVER=0` in the environment turns it off.
 - **Plugin ≠ the full kit.** A plugin can't ship the credential-read denies, the `rtk-safe` output
   rewriter (it needs a `permissions.allow` settings merge a plugin manifest can't apply), or the
   status line. For the fully hardened, isolated profile, install the full kit — see

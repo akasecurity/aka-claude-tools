@@ -1,24 +1,35 @@
 # aka-claude-tools:managed-hook — plugin guard client. Safe to delete.
 # Sends one guard hook call to the resident guard server (guard-server.ts) and prints its
 # answer, or runs `bun <guard>.ts` itself with the same input whenever it does not get a
-# complete answer: no server yet (it starts one for the next call), a stale socket, a refused
-# or cut-off answer, or a payload over the size limit. The guard then runs exactly as it did
-# before the server existed. Nothing is written until a whole, length-checked answer is in.
+# complete answer: no server yet (it starts one for the next call), a stale socket, a refused,
+# late or cut-off answer, a payload over the size limit, or a call that needs a trufflehog run or
+# check, which the server leaves to the guard. The guard then runs exactly as it did before the
+# server existed. Nothing is written until a whole, length-checked answer is in.
 #
 # Called by bun-hook-launch.sh as: perl guard-client.pl <bun> <hooks dir>/<guard>.ts
 # Plain perl with no modules on the fast path, so a call costs about one process start.
 my ($bun, $guard) = @ARGV;
 binmode STDIN; binmode STDOUT; binmode STDERR;
+# Error numbers by value: %! would load the Errno module on every call.
+my ($EINTR, $EAGAIN) = (4, $^O eq 'linux' ? 11 : 35);
 my $q = '';
 while (1) {
   my $n = sysread(STDIN, $q, 65536, length $q);
-  # Input that cannot be read is not an empty input: the guard gets the same stdin and gives its own answer.
-  if (!defined $n) { exec { $bun } $bun, $guard; exit_inactive(); }
+  if (!defined $n) {
+    next if $! == $EINTR;
+    if ($! == $EAGAIN) { vec(my $in = '', 0, 1) = 1; select $in, undef, undef, undef; next; }
+    # Input that cannot be read is not an empty or a shorter input: the guard gets a stdin it cannot
+    # read either (a directory), and gives its own answer to that.
+    open STDIN, '<', '/';
+    exec { $bun } $bun, $guard;
+    exit_inactive();
+  }
   last if $n == 0;
 }
 
 # Run the guard the old way, with the input on a fresh pipe; bun's exit status is the hook's.
 sub fallback {
+  alarm 0;   # a pending alarm would outlive exec and kill the guard
   pipe(my $r, my $w) or exit_inactive();
   my $pid = fork;
   exit_inactive() unless defined $pid;
@@ -39,7 +50,7 @@ sub exit_inactive {
   exit 0;
 }
 
-my ($dir, $name) = $guard =~ m{^(/.*)/(command-guard|leak-guard|mcp-guard|post-guard)\.ts$} or fallback();
+my ($dir, $name) = $guard =~ m{^(/.*)/(command-guard|mcp-guard|post-guard)\.ts$} or fallback();
 my $home = $ENV{HOME};
 fallback() unless defined $home && $home =~ m{^/} && $home !~ /\n/ && $dir !~ /\n/;
 fallback() if length($q) > 1024 * 1024;
@@ -66,7 +77,6 @@ socket(my $s, 1, $type, 0) or fallback();
 if (!connect($s, $addr)) { close $s; start_server(); fallback(); }
 
 my $req = "CT-HOOK 1 $name\nD $dir\nH $home\n";
-$req .= "E PATH $ENV{PATH}\n" if defined $ENV{PATH} && $ENV{PATH} !~ /\n/;
 $req .= 'P ' . length($q) . "\n" . $q;
 my $ans = '';
 my $ok = eval {
@@ -100,7 +110,12 @@ sub syswrite_all {
   my ($fh, $data) = @_;
   for (my $o = 0; $o < length $data;) {
     my $n = syswrite($fh, $data, length($data) - $o, $o);
-    last unless defined $n;
+    if (!defined $n) {
+      next if $! == $EINTR;
+      last if $! != $EAGAIN;
+      vec(my $out = '', fileno $fh, 1) = 1; select undef, $out, undef, undef;
+      next;
+    }
     $o += $n;
   }
 }

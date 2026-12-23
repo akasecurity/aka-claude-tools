@@ -9,14 +9,14 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 ## [Unreleased]
 
 ### Changed
-- **The plugin's guard hooks are answered by a resident guard server.** command-guard, leak-guard, mcp-guard and
-  post-guard no longer start bun and load the guard for every tool call: the plugin launcher hands the call to a small
+- **Three of the plugin's guards are answered by a resident guard server.** command-guard, mcp-guard and post-guard no
+  longer start bun and load the guard for every tool call: the plugin launcher hands the call to a small
   perl client (`hooks/guard-client.pl`), which asks a bun process that keeps the guards loaded
   (`hooks/guard-server.ts`) over a unix socket in an owner-only `~/.aka-claude-tools/run/`. The answer (exit code,
-  stderr, stdout) is the same as the one-shot guard's. Whenever the client gets no complete answer (no server yet, no
-  perl, a stale socket, a guard file changed on disk, a payload over 1 MiB) it runs `bun <guard>.ts` exactly as
-  before, so the guards fail the same way they always did. Set `CT_GUARD_SERVER=0` to turn it off. Installer-registered
-  hooks are unchanged.
+  stderr, stdout) is the same as the one-shot guard's. The server runs no scan: an outbound command that gets as
+  far as trufflehog runs `bun <guard>.ts` as before. So does every call without a complete answer (no server yet, no
+  perl, a stale socket, no answer within 5 seconds, a guard file changed on disk, a payload over 1 MiB). Set
+  `CT_GUARD_SERVER=0` to turn it off. leak-guard and installer-registered hooks are unchanged.
 
 ## [0.6.0] The guards run trufflehog less often
 

@@ -6,6 +6,8 @@ import { tmpdir } from 'os';
 
 type Case = {
   id: string; hook: string; input?: unknown; raw?: string; env?: string; org?: Record<string, string>;
+  // The guard gets as far as trufflehog, so the resident server leaves the call to the guard.
+  scan?: boolean;
   // env "mcp-policy": the hooks copy gets lib/mcp-policy.json built from this.
   mcp?: { allow?: string[]; deny?: string[] };
   // env "bootstrap": the hooks copy gets lib/trusted-bootstrap.json built from this.
@@ -114,6 +116,7 @@ delete baseEnv.CLAUDE_CONFIG_DIR;
 //   oneshot  the plugin launcher, bun-hook-launch.sh, with the resident server off
 //   served   the plugin launcher answered by the resident guard server; a counting bun shim
 //            proves the answer came from the server and not from a bun started for the call
+//            (and that a case marked `scan` did start one)
 // The launcher modes run with a throwaway HOME, so the server's socket and anything a guard
 // looks up under HOME stay inside it.
 const viaArg = process.argv.indexOf('--via');
@@ -122,7 +125,7 @@ if (via !== 'script' && via !== 'oneshot' && via !== 'served') {
   console.error(`capture-guard-golden: unknown --via ${via}`);
   process.exit(2);
 }
-const SERVED = new Set(['command-guard', 'leak-guard', 'mcp-guard', 'post-guard']);
+const SERVED = new Set(['command-guard', 'mcp-guard', 'post-guard']);
 // Under /tmp, not tmpdir(): the socket path must fit a unix socket address (104 bytes on macOS).
 const launchHome = via === 'script' ? '' : mkdtempSync('/tmp/golden-home-');
 const shimDir = via === 'script' ? '' : mkdtempSync(join(tmpdir(), 'golden-bun-'));
@@ -164,7 +167,7 @@ const out = cases.map((c) => {
       }
       const before = bunStarts();
       r = launch(stdin);
-      if (bunStarts() !== before) notServed.push(c.id);
+      if (bunStarts() - before !== (c.scan ? 1 : 0)) notServed.push(c.id);
     } else {
       r = launch(stdin);
     }
@@ -190,7 +193,7 @@ if (via !== 'script') {
   rmSync(shimDir, { recursive: true, force: true });
 }
 if (notServed.length) {
-  console.error(`golden mismatch: answered by a bun started for the call, not the guard server: ${notServed.join(', ')}`);
+  console.error(`golden mismatch: a bun started for a call the guard server should answer, or none for one that needs a scan: ${notServed.join(', ')}`);
   process.exit(1);
 }
 
