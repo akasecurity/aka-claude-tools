@@ -102,6 +102,7 @@ close $s;
 fallback() unless $ok;
 my ($code, $elen, $olen, $rest) = $ans =~ /\AOK (\d{1,3}) (\d+) (\d+)\n(.*)\z/s or fallback();
 fallback() unless length($rest) == $elen + $olen;
+$SIG{PIPE} = 'IGNORE';   # a reader that is gone must not turn the exit code into a signal
 syswrite_all(\*STDERR, substr($rest, 0, $elen));
 syswrite_all(\*STDOUT, substr($rest, $elen));
 exit $code;

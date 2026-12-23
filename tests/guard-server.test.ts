@@ -314,6 +314,26 @@ try {
     ok('empty input: served == one-shot', same(r.served, r.one), show(r.served, r.one));
   }
 
+  // A block keeps its exit code when nothing reads the hook's stderr any more.
+  {
+    const home = newHome();
+    ok('a server comes up for the closed-stderr case', await warm(live, 'command-guard', home));
+    const input = join(sb, 'deny.json');
+    writeFileSync(input, deny);
+    for (const [path, mode] of [['served', ''], ['one-shot', '0']] as const) {
+      const code = join(sb, `code-${path}`);
+      const before = bunStarts();
+      // `:` is gone, and its end of the pipe with it, before the hook starts.
+      await Bun.spawn(['/bin/bash', '-c',
+        '{ sleep 0.5; /bin/sh "$1" "$2" < "$3" > /dev/null; echo $? > "$4"; } 2>&1 | :', 'x',
+        join(live, 'bun-hook-launch.sh'), join(live, 'command-guard.ts'), input, code],
+      { env: { ...(process.env as Record<string, string>), HOME: home, PATH: quiet, CT_GUARD_SERVER: mode } }).exited;
+      const got = readFileSync(code, 'utf-8').trim();
+      ok(`closed stderr, ${path}: the block still exits 2`, got === '2', `exit ${got}`);
+      if (path === 'served') ok('closed stderr: the served call started no bun', bunStarts() === before);
+    }
+  }
+
   // 4. A guard file changed on disk retires the server: that call runs the old way.
   {
     const dir = hooksCopy();

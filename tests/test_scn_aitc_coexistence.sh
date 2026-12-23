@@ -17,6 +17,9 @@
 #   7. A path no profile can be derived from (a directory-marketplace layout, a bare
 #      directory) — ai-tc counts as absent even with it enabled in $HOME/.claude and named by
 #      CLAUDE_CONFIG_DIR, so the credential curl blocks.
+#   8. An ai-tc copy installed as aka@aka-observe, a marketplace name of its own for a copy that
+#      only records: it blocks nothing, so the hook must NOT defer. The same copy as aka@ai-tc
+#      is the control and DOES defer.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset CLAUDE_CONFIG_DIR
@@ -85,5 +88,16 @@ echo "case 7 (no profile derivable from the hook path — ai-tc counts as absent
 expect_bash "$decoyHome/.claude" "$decoyHome" "$dm" "ghp_ curl, directory-marketplace layout (must NOT defer)" 2 "$GHP"
 expect_bash "$decoyHome/.claude" "$decoyHome" "$loose" "ghp_ curl, bare directory (must NOT defer)" 2 "$GHP"
 expect_bash "" "$decoyHome" "$loose" "ghp_ curl, bare directory, no CLAUDE_CONFIG_DIR (must NOT defer)" 2 "$GHP"
+
+# ── Case 8: an ai-tc copy that only records, installed under a marketplace name of its own ──
+echo "case 8 (aka@aka-observe only records; aka@ai-tc is the control):"
+for market in aka-observe ai-tc; do
+  o="$tmp/case8-$market"; place_hooks "$o/hooks"
+  mkdir -p "$o/plugins/cache/$market/aka/1"
+  printf '{"plugins":{"aka@%s":[{}]}}' "$market" > "$o/plugins/installed_plugins.json"
+  printf '{"enabledPlugins":{"aka@%s":true}}' "$market" > "$o/settings.json"
+done
+expect_bash "" "$bareHome" "$tmp/case8-aka-observe/hooks" "ghp_ curl, aka@aka-observe (must NOT defer)" 2 "$GHP"
+expect_bash "" "$bareHome" "$tmp/case8-ai-tc/hooks" "ghp_ curl, aka@ai-tc (deferred)" 0 "$GHP"
 
 [ "$fails" = 0 ] && echo PASS || { echo "FAIL: $fails check(s)"; exit 1; }
