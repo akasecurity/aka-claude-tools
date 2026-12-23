@@ -39,7 +39,8 @@
  * unparseable stdin (or a body that isn't a usable JSON object), guard-core missing or
  * incompatible, or an unexpected error escaping the top level — it prints exactly ONE
  * stderr line saying so and passes the original tool output through unchanged; stdout stays
- * empty and it still exits 0. A failure in one sub-feature (ai-tc detection, the redaction
+ * empty and it still exits 0. When reading stdin itself fails, that notice goes out as a
+ * `systemMessage` on stdout instead, so the user sees it. A failure in one sub-feature (ai-tc detection, the redaction
  * pass, the injection scan, or the audit log) degrades that feature alone and stays silent,
  * rather than disabling the other passes too.
  * Requires: bun.
@@ -54,7 +55,7 @@ type Core = typeof import('./lib/guard-core.js');
 type RedactValueResult = ReturnType<Core['redactValue']>;
 
 const P = 'post-guard: ';
-// Printed exactly once, on the three failures that disable the WHOLE hook (see the file
+// Printed exactly once, on three of the failures that disable the WHOLE hook (see the file
 // doc's fail-state contract) — never on a sub-feature failure, which stays silent instead.
 const STDIN_FAIL_MSG = P + 'disabled — could not parse the hook input; original tool output passed through unchanged.';
 const CORE_FAIL_MSG = P + 'disabled — the guard-core library is missing or incompatible; original tool output passed through unchanged.';
@@ -248,9 +249,15 @@ function isPluginInstall(): boolean {
 }
 
 async function main(): Promise<void> {
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.log(JSON.stringify({ systemMessage: 'post-guard: the guard could not read its input, so this tool result was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without post-guard.' }));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+    parsed = JSON.parse(raw);
   } catch {
     console.error(STDIN_FAIL_MSG);
     return;
@@ -263,7 +270,7 @@ async function main(): Promise<void> {
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   // Not this hook's surface (a matcher misconfiguration, or a tool with no interesting
   // output field) — silent, exactly like every other silent path here. This is a
-  // configuration mismatch, not one of the three failures the file doc's contract covers.
+  // configuration mismatch, not one of the failures the file doc's contract covers.
   if (!isRedactTool(tool) && !isInjectionTool(tool)) return;
 
   let core: Core;

@@ -8,6 +8,14 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Security
+- **The guards now work on Linux.** From 0.1.1 through 0.5.5 the kit's bun hooks opened their input as `/dev/stdin`. Claude
+  Code passes it on a socket, which Linux cannot open by path, so command-guard, leak-guard, post-guard and
+  prompt-guard checked nothing there, mcp-guard blocked every MCP call, and rtk-safe and the status line got no input.
+  All of them now read file descriptor 0. macOS was not affected.
+- **When reading its input fails, a guard no longer stays silent.** command-guard, leak-guard and mcp-guard block the call
+  and say why and how to turn the guard off; post-guard and prompt-guard, which never block, show a notice.
+
 ## [0.5.5] command-guard resilience and profile-root hardening
 
 ### Security

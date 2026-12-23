@@ -373,7 +373,7 @@ function ageSeconds(path: string): number {
   const m = mtimeMs(path);
   return m === 0 ? 999999 : NOW_EPOCH - Math.floor(m / 1000);
 }
-function readFile(path: string): string {
+function readFile(path: string | number): string {
   try { return readFileSync(path, 'utf-8'); } catch { return ''; }
 }
 function readJSON<T>(path: string): T | null {
@@ -797,7 +797,7 @@ export async function gather(input: HookInput, settings: Settings): Promise<Stat
 }
 
 async function main(): Promise<string> {
-  const input = parseInput(readFile('/dev/stdin'));
+  const input = parseInput(readFile(0)); // descriptor 0: Linux cannot open a socket stdin by path
   writeSidecar(input, process.env.CLAUDE_TOOLS_STATUS_SIDECAR_DIR);
   const settings = loadSettings();
   const state = await gather(input, settings);

@@ -182,7 +182,13 @@ function coreUnavailable(): never {
 async function main(): Promise<void> {
   // An unparseable or non-object body, or one without a string tool_name, throws into
   // the top-level catch and blocks.
-  const parsed: unknown = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.error(P + 'blocked — the guard could not read its input, so this MCP call was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without mcp-guard.');
+    process.exit(2);
+  }
+  const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('hook input is not a JSON object');
   }

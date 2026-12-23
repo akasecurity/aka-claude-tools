@@ -83,7 +83,7 @@ function main(): void {
 
   let input: HookInput;
   try {
-    const raw = readFileSync('/dev/stdin', 'utf-8');
+    const raw = readFileSync(0, 'utf-8');
     if (!raw.trim()) process.exit(0);
     input = JSON.parse(raw);
   } catch {
