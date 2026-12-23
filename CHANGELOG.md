@@ -8,6 +8,21 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.5.7] Hooks start from the root folder
+
+### Security
+- **The full kit's hooks and status line no longer start in the session's folder.** Files in the repo you work in could
+  change how a guard runs. Now they start from `/`. Who has to do something:
+  - Profiles made with the installer (npm, Homebrew or a clone), up to 0.5.6: **run the installer again for each
+    profile**. Updating the package alone does not change a profile. The installer adds the
+    fixed commands. One that you changed yourself may stay as it is; the installer names those it finds. Remove such a
+    command, or start it from `/` as ours do.
+  - The plugin from 0.4.1 to 0.5.4: update it. This one is fixed since 0.5.5.
+- `--audit` names hook commands that still start in the session's folder.
+- **A settings file in a project can no longer keep a guard waiting.** With ai-tc enabled too, a guard could run out of time
+  on such a file and give no verdict. This affects the plugin and the full kit, 0.5.0 to 0.5.6: update the plugin, or run
+  the installer again for each profile.
+
 ### Changed
 - The installer and the README say that ai-tc only warns about secrets until you choose block or redact in its setup.
 

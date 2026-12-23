@@ -1013,8 +1013,33 @@ function rewrite(command) {
   return null;
 }
 // src/aitc/detect.ts
-import { existsSync, readdirSync, readFileSync } from "fs";
+import { existsSync, readdirSync } from "fs";
 import { isAbsolute, join, resolve } from "path";
+
+// src/egress/own-file.ts
+import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
+function readRegularFile(file, maxBytes) {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes)
+      throw new Error("not a regular file of that size");
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let n = 0;
+    for (let got;n <= maxBytes && (got = readSync(fd, buf, n, buf.length - n, null)) > 0; )
+      n += got;
+    if (n > maxBytes)
+      throw new Error("longer than its size says");
+    return buf.toString("utf8", 0, n);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+
+// src/aitc/detect.ts
+var MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 var DEFAULT_ROOTS = {
   claude: [".claude"],
   codex: [".codex"],
@@ -1066,7 +1091,7 @@ function detectAitc(harness, opts) {
   });
   const readFile = opts.readFile ?? ((p) => {
     try {
-      return readFileSync(p, "utf-8");
+      return readRegularFile(p, MAX_SETTINGS_BYTES);
     } catch {
       return null;
     }
