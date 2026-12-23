@@ -18,8 +18,9 @@
  * owns lib/trusted-bootstrap.json (the trusted-bootstrap sidecar, unlike org-egress and
  * secret-patterns which are shared with leak-guard/mcp-guard): a narrow, install-compiled
  * allowlist of `curl <allowed flags> <https url under a rule> | bash|sh` forms that
- * guard-core exempts from the pipe-to-shell block. Read only when the command contains a
- * `|`, so the common no-pipe Bash call never pays for the file read.
+ * guard-core exempts from the pipe-to-shell block. The same file holds CT_TEXT_COMMANDS, the
+ * commands whose here-document is only a text. Read only when the command contains a `|` or
+ * `<<`, so the common Bash call never pays for the file read.
  *
  * Protocol: deny → exit 2 (Claude Code blocks); alert/allow → exit 0.
  *
@@ -412,7 +413,7 @@ function loadOrgTier(): OrgTier {
 //                                          warning — a stale list still narrows exposure; it
 //                                          just may not reflect the latest CT_TRUSTED_BOOTSTRAP_URLS.
 // Never throws: every failure path returns rules: [] rather than propagating.
-function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
+function loadTrustedBootstrap(): { rules: BootstrapRule[]; textCommands?: string[]; warn?: string } {
   let raw: string;
   try {
     raw = readFileSync(new URL('./lib/trusted-bootstrap.json', import.meta.url), 'utf-8');
@@ -426,6 +427,8 @@ function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
     return { rules: [], warn: BOOTSTRAP_UNREADABLE_NOTICE };
   }
   const rules = (sc as { rules: unknown }).rules as BootstrapRule[];
+  const named = (sc as { textCommands?: unknown }).textCommands;
+  const textCommands = Array.isArray(named) ? named.filter((t): t is string => typeof t === 'string') : [];
   const sourceHash = (sc as { sourceHash?: unknown }).sourceHash;
   let stale = false;
   if (typeof sourceHash === 'string' && sourceHash) {
@@ -435,7 +438,7 @@ function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
       stale = createHash('sha256').update(cfg).digest('hex') !== sourceHash;
     } catch { /* config gone/unreadable → can't compare; treat as not-stale */ }
   }
-  return stale ? { rules, warn: BOOTSTRAP_STALE_NOTICE } : { rules };
+  return stale ? { rules, textCommands, warn: BOOTSTRAP_STALE_NOTICE } : { rules, textCommands };
 }
 
 // The session's project directory, from the hook input's `cwd`. Only an absolute path is
@@ -541,11 +544,14 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   } catch { scanSecrets = true; auditLog = true; }
 
   // Only a pipe-bearing command can possibly match the bootstrap exemption (it's exactly
-  // `curl ... | bash|sh`), so the sidecar read is skipped entirely on every other Bash call.
+  // `curl ... | bash|sh`), and only one with a here-document can use the text commands, so the
+  // sidecar read is skipped entirely on every other Bash call.
   let trustedBootstrap: BootstrapRule[] = [];
-  if (command.includes('|')) {
+  let textCommands: string[] = [];
+  if (command.includes('|') || command.includes('<<')) {
     const tb = loadTrustedBootstrap();
     trustedBootstrap = tb.rules;
+    textCommands = tb.textCommands ?? [];
     if (tb.warn) say(P + tb.warn);
   }
 
@@ -555,7 +561,7 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   let d: ReturnType<Core['evaluateBash']>;
   try {
     patterns = core.parsePatterns(loadPatternsRaw());
-    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap, ...(scanner ? { scanner } : {}) };
+    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap, textCommands, ...(scanner ? { scanner } : {}) };
     d = core.evaluateBash(command, ctx);
     // Only allow/block are valid Bash decisions; anything else (including `rewrite`) is a
     // malformed decision and takes the core-unavailable path.

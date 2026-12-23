@@ -190,9 +190,9 @@ Four of the additions above read per-environment policy from
 [`shared/aka-claude-tools.config.example`](shared/aka-claude-tools.config.example) (copied to
 `aka-claude-tools.config` in your profile on first install): `leak-guard` and `command-guard`
 (`CT_EGRESS_PATTERNS`), `harness-pointer` (`CT_BLOCKED_CMDS`), `mcp-guard` (`CT_MCP_ALLOW` /
-`CT_MCP_DENY`), and `command-guard`'s bootstrap allowlist (`CT_TRUSTED_BOOTSTRAP_URLS`). Every
-key ships empty, so those policy tiers are inactive until you set one. The guards' built-in
-checks run regardless: `mcp-guard`'s secret scan of every MCP tool input is always on, as are
+`CT_MCP_DENY`), and `command-guard`'s bootstrap allowlist (`CT_TRUSTED_BOOTSTRAP_URLS`) and text
+commands (`CT_TEXT_COMMANDS`). Every key ships empty, so those policy tiers are inactive until you
+set one. The guards' built-in checks run regardless: `mcp-guard`'s secret scan of every MCP tool input is always on, as are
 the credential scans and structural blocks in `leak-guard` and `command-guard`. Edit the file,
 then re-run `./install.sh` to compile it into the sidecars the hooks read at runtime.
 
@@ -200,6 +200,12 @@ then re-run `./install.sh` to compile it into the sidecars the hooks read at run
   segment after `mcp__` in a tool name, e.g. `mcp__searxng__web_search` → `searxng`), matched
   case-insensitively. `CT_MCP_DENY` always blocks a listed server; a non-empty `CT_MCP_ALLOW`
   also blocks every server not on it.
+- **`CT_TEXT_COMMANDS`** (command-guard) — comma-separated commands of your own that only take a text,
+  by their first words, e.g. `CT_TEXT_COMMANDS="mytool send, notes add"`. command-guard reads a
+  here-document like a command unless its reader is known to only write, keep or print it; this adds
+  yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe. Common shells,
+  interpreters and commands that run another one are ignored on the list, but no such list is
+  complete: name only commands that never run what they read.
 - **`CT_TRUSTED_BOOTSTRAP_URLS`** (command-guard) — space-separated `https://host/path/` prefixes
   (trailing slash required; the host needs at least two labels, and path segments use only
   `A-Z a-z 0-9 . _ ~ -`, never `.` or `..`). The **only** exempted shape is `curl <-f/-s/-S in

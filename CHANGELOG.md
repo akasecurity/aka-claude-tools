@@ -19,15 +19,17 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
   `CT_GUARD_SERVER=0` to turn it off. leak-guard and installer-registered hooks are unchanged.
 - **The kit and the plugin ship trufflehog's keyword list for 3.101.0** instead of 3.100.1. With another version, run
   `aka-claude-tools keywords refresh` to keep the guards from handing trufflehog every text.
+- **`CT_TEXT_COMMANDS` names commands of your own that only take a text**, such as `mytool send`, so that a message
+  which mentions a dangerous command is not blocked. Empty by default.
 - **The daily `trufflehog prefilter off` notice says what it means:** the guards are slower, and no check is lost.
 
 ### Fixed
 - **command-guard reads here-documents more strictly.** The text of one is checked like a command unless its reader only
-  writes, keeps or prints it, such as `cat`, `tee`, a commit message, a pull request or a Python program. Text that `gh`,
-  `glab` or `git push` sends away is scanned for secrets when it names an outbound tool.
+  writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. When it names an outbound tool,
+  the text of a Python program is scanned for secrets, and so is one that the same command sends away, for example with
+  `git push`, `gh`, `scp` or `ssh`.
 - **prompt-guard no longer warns about encoded text that only holds a word such as `bash`, `curl` or `example.sh`.** It
-  now looks for the shape of a command, such as a pipe into a shell or `bash -c`. It names less than before: a shell with
-  a bare word (`bash script`), `/bin/bash` alone, and rarer ways to start a shell from a program stay silent.
+  now looks for the shape of a command, such as a pipe into a shell or `bash -c`, and names less than before.
 
 ## [0.6.0] The guards run trufflehog less often
 

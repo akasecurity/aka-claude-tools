@@ -148,3 +148,20 @@ CT_MCP_DENY=""
 #     WHOLE host, not just an install-script directory. Scope pathPrefix as narrowly as
 #     the installer's real URL layout allows.
 CT_TRUSTED_BOOTSTRAP_URLS=""
+
+
+# ── command-guard.ts — commands that only take a text ─
+# command-guard reads the text of a here-document like a command, unless its reader only
+# writes, keeps or prints it (cat, tee, a commit message, a pull request). If you have a tool
+# of your own that takes a message this way, a message that mentions `curl … | bash` is
+# blocked. Name the tool here and its text is left alone.
+#
+# CT_TEXT_COMMANDS — a COMMA-separated list of commands by their first words, as typed.
+# Name only commands that never run what they read. Common shells, interpreters and commands
+# that run another one (bash, python3, sudo, xargs, docker, …) are ignored here, but no such
+# list is complete. It counts for the command on its own, not in or after a block or a loop,
+# or in a pipe.
+#
+# Example:
+#   CT_TEXT_COMMANDS="mytool send, notes add"
+CT_TEXT_COMMANDS=""

@@ -1330,11 +1330,15 @@ compile_bootstrap_sidecar() {
 
   local raw="" _src_rc=0
   raw="$( set +eu; . "$cfg" >/dev/null 2>&1; _rc=$?; printf '%s' "${CT_TRUSTED_BOOTSTRAP_URLS:-}"; exit "$_rc" )" || _src_rc=$?
+  # CT_TEXT_COMMANDS: a comma-separated list of commands that only take a text ("mytool send").
+  local text_raw="" text_json="[]"
+  text_raw="$( set +eu; . "$cfg" >/dev/null 2>&1; printf '%s' "${CT_TEXT_COMMANDS:-}" )" || true
   # Mirror compile_org_sidecar's two-branch warning EXACTLY: warn on every source
   # failure, not just one where a value happened to already be captured — a config
   # that errors before CT_TRUSTED_BOOTSTRAP_URLS is ever reached must not compile a
   # silently-empty (fail-open) sidecar with no signal.
   if [ "$_src_rc" -ne 0 ] && [ "$mode" != "check" ]; then
+    [ -n "$text_raw" ] || warn "aka-claude-tools.config could not be sourced (exit $_src_rc) — CT_TEXT_COMMANDS NOT compiled; it is INACTIVE until you fix the config and re-run ./install.sh."
     if [ -z "$raw" ]; then
       warn "aka-claude-tools.config could not be sourced (exit $_src_rc) — CT_TRUSTED_BOOTSTRAP_URLS NOT compiled; the trusted-bootstrap tier is INACTIVE until you fix the config and re-run ./install.sh."
     else
@@ -1342,6 +1346,13 @@ compile_bootstrap_sidecar() {
     fi
   fi
   case "$raw" in *$'\n'*) die "CT_TRUSTED_BOOTSTRAP_URLS in $cfg must be a single line (multiline values are rejected)." ;; esac
+
+  case "$text_raw" in *$'\n'*) die "CT_TEXT_COMMANDS in $cfg must be a single line (multiline values are rejected)." ;; esac
+  if [ -n "$text_raw" ]; then
+    [[ "$text_raw" =~ ^[A-Za-z0-9._,\ -]+$ ]] \
+      || die "CT_TEXT_COMMANDS in $cfg may hold only command words (A-Z a-z 0-9 . _ -) with spaces, separated by commas."
+    text_json="$(printf '%s' "$text_raw" | jq -Rc 'split(",") | map(gsub("^ +| +$"; "") | gsub(" +"; " ")) | map(select(. != ""))')"
+  fi
 
   local rules_json="[]"
   if [ -n "$raw" ]; then
@@ -1361,7 +1372,8 @@ compile_bootstrap_sidecar() {
   hash="$(sha256_file "$cfg" 2>/dev/null || true)"
 
   local tmp="$sidecar.tmp.$$"
-  jq -n --argjson r "$rules_json" --arg h "$hash" '{rules:$r, sourceHash:$h}' > "$tmp" && mv -f "$tmp" "$sidecar"
+  jq -n --argjson r "$rules_json" --argjson t "$text_json" --arg h "$hash" '{rules:$r, textCommands:$t, sourceHash:$h}' > "$tmp" && mv -f "$tmp" "$sidecar"
+  [ "$text_json" = "[]" ] || ok "Compiled CT_TEXT_COMMANDS for command-guard: $text_raw"
   if [ -n "$raw" ]; then ok "Compiled trusted-bootstrap sidecar (CT_TRUSTED_BOOTSTRAP_URLS active)";
   else ok "Compiled trusted-bootstrap sidecar (no trusted bootstrap URLs set — inactive)"; fi
 }
