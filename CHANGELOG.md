@@ -8,6 +8,22 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Added
+- **`aka-claude-tools keywords refresh [profile folder]`** (`./install.sh --keywords-refresh`) builds the keyword list for
+  the installed trufflehog version, places it in the profile's `hooks/lib` and records it in the integrity manifest. A
+  list the manifest does not vouch for is removed first. Re-running the installer removes the list.
+
+### Changed
+- **The guards no longer run trufflehog on every text they scan.** A text of at most 8,000 bytes that holds none of
+  trufflehog's keywords, and nothing trufflehog would decode first, is not handed to it. A few very common keywords, such
+  as `github` or `https://`, count only together with a value in the shape of a matching secret. The kit's own secret
+  patterns still check every text the guards scan. This applies to the kit and the plugin when a keyword list matches the
+  installed trufflehog: both ship the one for 3.100.1. With any other version the guards run trufflehog on every text they
+  scan, as before, and say so on stderr once a day. They count those scans in
+  `~/.cache/guard-core/prefilter-off.json`.
+- **A project settings file that cannot be read counts as turning ai-tc off,** also one over 8 MB, so the guards keep
+  scanning for secrets there. It was ignored before.
+
 ## [0.5.8] Fixes for the installer, the status line and prompt-guard
 
 ### Fixed
