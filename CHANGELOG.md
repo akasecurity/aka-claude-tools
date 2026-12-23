@@ -8,6 +8,8 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.5.6] The guards now work on Linux
+
 ### Security
 - **The guards now work on Linux.** From 0.1.1 through 0.5.5 the kit's bun hooks opened their input as `/dev/stdin`. Claude
   Code passes it on a socket, which Linux cannot open by path, so command-guard, leak-guard, post-guard and
