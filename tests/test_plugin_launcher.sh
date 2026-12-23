@@ -17,12 +17,12 @@ out="$(printf '{}' | env -i HOME="$tmp/h" PATH=/usr/bin:/bin "$L" /g.ts)"; rc=$?
 [[ "$out" == 'RAN /g.ts <{}>' && $rc -eq 5 ]] || { echo "FAIL case2: '$out' rc=$rc"; fails=1; }
 
 # CASE 3: bun absent everywhere -> FAIL OPEN: exit 0, warning on stderr, no block
-err="$(printf '{}' | env -i HOME="$tmp/none" PATH=/usr/bin:/bin AKA_BUN_CANDIDATES="/no/bun" "$L" /g.ts 2>&1 1>/dev/null)"; rc=$?
+err="$(env -i HOME="$tmp/none" PATH=/usr/bin:/bin AKA_BUN_CANDIDATES="/no/bun" "$L" /g.ts 2>&1 1>/dev/null <<<'{}')"; rc=$?
 [[ $rc -eq 0 ]] || { echo "FAIL case3 must fail-open (exit 0) got rc=$rc"; fails=1; }
 [[ "$err" == *"guard INACTIVE"* ]] || { echo "FAIL case3 must warn loudly: '$err'"; fails=1; }
 
 # CASE 4: no guard-script arg -> FAIL OPEN (exit 0), no unbound-variable abort
-printf '{}' | "$L" >/dev/null 2>&1; rc=$?
+"$L" >/dev/null 2>&1 <<<'{}'; rc=$?
 [[ $rc -eq 0 ]] || { echo "FAIL case4: zero-arg must fail-open (exit 0) got rc=$rc"; fails=1; }
 
 # The resident client cases run a copy of the launcher from a sandbox root by its absolute path;

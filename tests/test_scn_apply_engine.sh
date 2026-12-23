@@ -107,4 +107,15 @@ assert_fail "--apply without CT_CONFIG_DIR fails" \
 assert_fail "--apply with UNSET CT_ADDITIONS fails" \
   env -u CT_ADDITIONS CT_CONFIG_DIR="$DIR3" HOME="$SB3" bash "$INSTALL" --apply --no-auth-inherit
 
+# ── D. ids are checked against the catalog, also one longer than a pipe holds ──
+SBD="$(sandbox)"; mkdir -p "$SBD/kit"; cp -R "$REPO_ROOT/install.sh" "$REPO_ROOT/config" "$REPO_ROOT/shared" "$SBD/kit/"
+jq '.additions += [range(40) | {id: ("x\(.)-" + "x" * 2000), name: "x", prompt: "x", recommended: false}]' \
+  "$REPO_ROOT/config/additions.json" > "$SBD/kit/config/additions.json"
+apply_d() { CT_CONFIG_DIR="$SBD/.claude-aka" CT_ADDITIONS="$1" HOME="$SBD" bash "$SBD/kit/install.sh" --apply --no-auth-inherit >"$SBD/log" 2>&1; }
+apply_d "secure-settings"; rcd=$?
+assert_eq "D: a known id is accepted, whatever comes after it in the catalog" "0" "$rcd"
+apply_d "secure-settings secure-setting"; rcd=$?
+assert_eq "D: an unknown id stops the install" "1" "$rcd"
+assert_grep "D: and is named" 'unknown addition id: secure-setting$' "$SBD/log"
+
 t_summary

@@ -99,4 +99,23 @@ case "$out" in
   *) fail "crafted session_name is rendered as (uppercased) text" "not found in output" ;;
 esac
 
+# ── (4) a repo whose .gitignore is a pipe: git status never ends, the status line must ──
+PIPE_REPO="$SB/pipe-repo"; mkdir -p "$PIPE_REPO"
+( cd "$PIPE_REPO" && git init -q && git checkout -q -b pipe-branch && mkfifo .gitignore && touch new ) 2>/dev/null
+run_sl "$PIPE_REPO" "" > "$SB/pipe.out" 2>/dev/null & pid=$!
+for _ in $(seq 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$pid" 2>/dev/null; then
+  : 3<>"$PIPE_REPO/.gitignore" # lets the waiting git go on
+  fail "a git that never answers does not hold the status line" "no output in 15 s"
+else
+  assert_ok "a git that never answers does not hold the status line, and the count is unknown" \
+    grep -qF 'pipe-branch' <(grep -F '*?' "$SB/pipe.out")
+fi
+
+# ── (5) over 1 MB of git status output is not "clean" ──
+BIG="$SB/big-repo"; mkdir -p "$BIG"; long="$(printf 'x%.0s' $(seq 200))"
+( cd "$BIG" && git init -q && git checkout -q -b big-branch && seq 6000 | sed "s/$/$long/" | xargs touch ) 2>/dev/null
+run_sl "$BIG" "" > "$SB/big.out" 2>/dev/null
+assert_ok "too much git status output shows as an unknown count" grep -qF 'big-branch' <(grep -F '*?' "$SB/big.out")
+
 t_summary
