@@ -946,8 +946,8 @@ offer_aitc() {
     say "    ${C_GRN}/plugin marketplace add akasecurity/marketplace${C_RST}"
     say "    ${C_GRN}/plugin install ai-tc@akasecurity${C_RST}"
     say "    ${C_GRN}/aka:setup${C_RST}"
-    say "  ${C_BOLD}In the setup, choose block or redact for secrets.${C_RST} By default ai-tc only warns about"
-    say "  them, and while it is on, claude-tools leaves secret scanning to it."
+    say "  ${C_BOLD}In the setup, choose block or redact for secrets.${C_RST} By default ai-tc only warns"
+    say "  about them."
     say "  ${C_DIM}Docs: https://akasecurity.github.io/ai-tc-docs/${C_RST}"
   else
     say "  ${C_DIM}Later, in Claude Code: /plugin install ai-tc@akasecurity, then /aka:setup${C_RST}"
