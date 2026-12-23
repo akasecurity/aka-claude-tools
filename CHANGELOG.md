@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Fixed
+- **post-guard leaves a trace when one of its scans fails.** If the redaction pass or the injection scan throws, the output
+  still passes through and the other scan still runs, and post-guard now prints one fixed line to stderr. The line is
+  in the hook transcript; the session does not show it.
+
 ## [0.5.6] The guards now work on Linux
 
 ### Security
