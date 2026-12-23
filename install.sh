@@ -333,6 +333,54 @@ prune_hook_regs() {
     else . end'
 }
 
+# jq definitions shared by the two functions below. norm resolves the spellings of a path; plain is
+# true for "[ENV=x ...] <bun> [flags] <path> [args]": one command, with bun by name or absolute path,
+# and no part that depends on the folder it starts in (./x, ../x, --flag=file, env -C, $PWD, a command's output).
+_AKA_BUN_HOOK_DEFS='
+  def unquote: gsub("[\u0027\"\\\\]"; "");
+  def norm: gsub("\\$\\{HOME\\}|\\$HOME"; $home) | gsub("\\$\\{CLAUDE_CONFIG_DIR\\}|\\$CLAUDE_CONFIG_DIR"; $cfg)
+    | gsub("~/"; $home + "/") | unquote;
+  def plain($path): (index($path)) as $i | $i != null
+    and (.[:$i] | test("^([A-Za-z_][A-Za-z0-9_]*=[^ ;&|\\n]* )*(/[^;&|\\n]*/)?bun (-[^ =;&|\\n]+(=/[^ ;&|\\n]*)? )*$"))
+    and (.[($i + ($path | length)):] | test("^( [^;&|<>()\\n]*)?$"))
+    and ([.[:$i], .[($i + ($path | length)):]] | any(test("(^|[ =])[.][.]?(/| |$)| -C |[$]([{]?PWD|[(])|`")) | not);
+'
+_kit_bun_hooks() { (cd "$CONFIG_SRC/hooks" && printf '%s\n' *.ts | jq -R . | jq -sc .); }
+
+# start_hooks_from_root <config_dir>  (settings on stdin → stdout)
+# Up to 0.5.6 the kit registered "<bun> <dir>/hooks/<hook>.ts", which starts bun in the session's
+# folder. Put `cd / &&` in front of every plain registration of a hook in this profile, also one the
+# user gave another bun path, flag or matcher: that keeps what they changed. The dedup below then
+# collapses an unchanged one with the kit's own. Anything else is left alone, since moving a longer
+# command to / could break it; warn_hook_folder names those. Idempotent.
+start_hooks_from_root() {
+  jq --arg home "$HOME" --arg cfg "$1" --argjson names "$(_kit_bun_hooks)" "$_AKA_BUN_HOOK_DEFS"'
+    def ours: norm as $c | any($names[]; (($cfg | unquote) + "/hooks/" + .) as $p | $c | plain($p));
+    if (.hooks|type)=="object" then
+      .hooks |= map_values( if type=="array" then map(
+        if type=="object" and (.hooks|type)=="array" then
+          .hooks |= map( if type=="object" and (.command|type)=="string" and (.command | ours)
+                         then .command |= "cd / && " + . else . end )
+        else . end ) else . end )
+    else . end'
+}
+
+# warn_hook_folder <settings.json>
+# Name every command that runs a kit hook with bun and does not begin with `cd / &&`: the ones
+# start_hooks_from_root left alone. Control characters are masked before they reach the terminal.
+warn_hook_folder() {
+  local open _c
+  open="$(jq -r --argjson names "$(_kit_bun_hooks)" '
+    [ (.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects), (.statusLine | objects) ]
+    | map([.command, .args] | flatten | map(strings) | join(" ") | gsub("[\\x00-\\x1f\\x7f-\\x{9f}]"; " "))
+    | map(select( (startswith("cd / && ") | not) and test("bun")
+        and (gsub("[\u0027\"\\\\]"; "") as $c | any($names[]; . as $n | $c | test("/hooks/" + ($n | gsub("[.]"; "[.]")) + "($|[^A-Za-z0-9_.])"))) ))
+    | unique[]' "$1" 2>/dev/null)" || return 0
+  [ -n "$open" ] || return 0
+  warn "In $1 these commands may start in the session's folder. The installer changes only plain ones (see 0.5.7 in CHANGELOG.md):"
+  printf '%s\n' "$open" | while IFS= read -r _c; do warn "  $_c"; done
+}
+
 # prune_hook_regs_resolving <config_dir> <add-json>  (settings on stdin → stdout)
 # Remove EXISTING hook registrations that are the same LOGICAL registration as one the
 # kit adds this run (<add-json>), differing ONLY in path SPELLING — so the union doesn't
@@ -934,11 +982,11 @@ aitc_present() {
   local core="$CONFIG_SRC/hooks/lib/guard-core.js" d
   dep_usable bun || return 1
   if [ -n "${1:-}" ]; then
-    [ "$(bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$1" 2>/dev/null)" = present ]; return
+    [ "$(cd / && bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$1" 2>/dev/null)" = present ]; return
   fi
   for d in "$HOME/.claude" "$HOME"/.claude-*; do
     [ -d "$d" ] || continue
-    [ "$(bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$d" 2>/dev/null)" = present ] && return 0
+    [ "$(cd / && bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$d" 2>/dev/null)" = present ] && return 0
   done
   return 1
 }
@@ -1103,7 +1151,7 @@ compile_org_sidecar() {
     # And as a JS RegExp, when bun is present (the JS consumer). The portable subset is
     # JS-valid by construction, so this only catches malformed patterns.
     if dep_usable bun; then
-      bun -e 'try{new RegExp(process.argv[1])}catch(e){console.error(String(e));process.exit(1)}' "$pat" 2>/dev/null \
+      (cd / && bun -e 'try{new RegExp(process.argv[1])}catch(e){console.error(String(e));process.exit(1)}' "$pat") 2>/dev/null \
         || die "CT_EGRESS_PATTERNS in $cfg is not a valid JavaScript RegExp (command-guard could not compile it). Fix it, then re-run."
     fi
   fi
@@ -1470,7 +1518,8 @@ apply_additions() {
     for ((_i=0; _i<${#_want[@]}; _i++)); do
       _aid="${_want[$_i]}"
       [ -z "$_aid" ] && continue
-      printf '%s\n' "$_known" | grep -qxF -- "$_aid" || die "CT_ADDITIONS: unknown addition id: $_aid"
+      # not a pipe into grep -q: that stops at the first match, and pipefail then reports printf's SIGPIPE
+      case $'\n'"$_known"$'\n' in *$'\n'"$_aid"$'\n'*) ;; *) die "CT_ADDITIONS: unknown addition id: $_aid" ;; esac
       _sel_ids="${_sel_ids}${_aid} "
     done
     isay "  ${C_DIM}Additions from \$CT_ADDITIONS:${C_RST}${_sel_ids}"
@@ -1565,6 +1614,9 @@ apply_additions() {
   # `/hooks/<file>` suffix stays outside the quotes, so the command still ends with the
   # literal "/hooks/<file>" the prune/registration checks anchor on (… endswith "/x.ts").
   # config_dir is already absolute + $HOME-expanded here.
+  # Every bun command starts with `cd / &&`: bun reads settings from the folder it starts in, and a
+  # hook starts in the session's folder, which belongs to the repo and not to the user. The hooks take
+  # the session's folder from their input.
   local cqd; cqd="$(cfg_token "$config_dir")"
   is_selected secure-settings "$_sel_ids" && add="$(jq -s '.[0] * .[1]' <(printf '%s' "$add") "$CONFIG_SRC/settings.base.json")"
   # Opt-in nonessential-traffic opt-outs, each an independent env toggle. Kept OUT of
@@ -1644,7 +1696,7 @@ apply_additions() {
     # no SearXNG server is configured. leak-guard.ts's tool-name gate admits the same set.
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # statusline/rtk-safe): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/leak-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/leak-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"WebSearch|WebFetch|mcp__searxng__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     # Optional: stronger secret detection. Degrades to regex tiers without it.
     ensure_dep trufflehog "trufflehog (leak-guard secret detection)" 0 || true
@@ -1674,7 +1726,7 @@ apply_additions() {
     # may not have bun on PATH (non-interactive subshells); a bare shebang would
     # silently fail to launch and the guard would be a no-op. Both tokens are
     # shq()-quoted (bun path + the script's dir) so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/command-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/command-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"Bash",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "command-guard enabled (bun: $bun_bin)"
     # Optional: stronger Bash secret detection (command-guard runs trufflehog on
@@ -1691,7 +1743,7 @@ apply_additions() {
     # leak-guard scans those as web egress, mcp-guard applies the server policy to them.
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # leak-guard): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/mcp-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/mcp-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "mcp-guard enabled (bun: $bun_bin)"
     # No trufflehog offer here: mcp-guard runs the regex tiers only (it fires on every
@@ -1706,7 +1758,7 @@ apply_additions() {
     # PostToolUse, on the tool's OUTPUT rather than its input — the other guards above
     # are all PreToolUse. Register with bun's ABSOLUTE path (same two-token quoted shape
     # as the other bun hooks): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/post-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/post-guard.ts" \
       '.hooks.PostToolUse += [{matcher:"WebFetch|WebSearch|Read|mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "post-guard enabled (bun: $bun_bin)"
   fi
@@ -1720,7 +1772,7 @@ apply_additions() {
     # UserPromptSubmit has no matcher (it fires on every submitted prompt, not a tool
     # call). Register with bun's ABSOLUTE path (same two-token quoted shape as the other
     # bun hooks): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/prompt-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/prompt-guard.ts" \
       '.hooks.UserPromptSubmit += [{hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "prompt-guard enabled (bun: $bun_bin)"
   fi
@@ -1733,7 +1785,7 @@ apply_additions() {
     place_file "$CONFIG_SRC/hooks/rtk-safe.ts" "$config_dir/hooks" +x
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # statusline): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/rtk-safe.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/rtk-safe.ts" \
       '.hooks.PreToolUse += [{matcher:"Bash",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     # Read-only rtk allowlist: the rewrite changes the command string, so the
     # user's existing allow rules (e.g. Bash(git status:*)) no longer match the
@@ -1761,7 +1813,7 @@ apply_additions() {
     # both tokens shq()-quoted so spaces/metachars/quotes in the bun path or config dir
     # don't split, and the command still ends with the literal "/hooks/statusline.ts"
     # the prune/stash matchers anchor on (after quote-normalization).
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/statusline.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/statusline.ts" \
       '.statusLine = {type:"command",command:$cmd,refreshInterval:2}' <<<"$add")"
     # Optional location pin for accurate weather (default: auto-detect by IP).
     isay ""
@@ -1804,7 +1856,7 @@ apply_additions() {
   if [ "$_any_bun" = "1" ]; then
     local bun_bin; bun_bin="$(command -v bun)"
     place_file "$CONFIG_SRC/hooks/integrity-check.ts" "$config_dir/hooks" +x
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/integrity-check.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/integrity-check.ts" \
       '.hooks.SessionStart += [{hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
   fi
   if is_selected wrap-up "$_sel_ids"; then
@@ -1868,6 +1920,7 @@ apply_additions() {
       die "$config_dir/settings.json is not valid JSON (corrupt or truncated). Fix it, or move it aside (e.g. mv settings.json settings.json.bak), then re-run."
     fi
     existing="$(cat "$config_dir/settings.json")"
+    [ -n "$existing" ] || existing='{}' # an empty file
     # Coerce wrong-TYPED (but valid-JSON) kit-managed fields to safe shapes so the
     # merge/prune jq can't crash on them — e.g. permissions.deny as a string, which
     # Claude Code itself simply ignores. Refusing here would leave the user
@@ -2102,6 +2155,10 @@ apply_additions() {
     done
   fi
 
+  # 4d-pre2b. Registrations from before 0.5.7 start bun in the session's folder. Runs before the two
+  # steps below, which compare commands with the ones the kit adds now.
+  [ "$existing" != "{}" ] && existing="$(printf '%s' "$existing" | start_hooks_from_root "$config_dir")"
+
   # 4d-pre3. Superseded kit-MATCHER migration. When the kit BROADENS a hook's matcher
   # across versions (leak-guard "WebSearch|WebFetch" → "…|mcp__searxng__", #59), the hook
   # FILE is unchanged (so 4d-pre2 doesn't apply) and the matcher-gated dedup below
@@ -2170,9 +2227,12 @@ apply_additions() {
   # just-"uninstalled" registrations survive on disk. Still no empty file is
   # created on a fresh install that selected nothing.
   if [ "$add" != "{}" ] || [ "$existing" != "{}" ] || [ -f "$config_dir/settings.json" ]; then
+    # A step above that printed nothing must not cost the user their settings.
+    [ -n "$existing" ] || die "could not read $config_dir/settings.json; it was not changed."
     merge_settings "$existing" "$add" > "$config_dir/settings.json.tmp"
     mv "$config_dir/settings.json.tmp" "$config_dir/settings.json"
     ok "Wrote $config_dir/settings.json"
+    warn_hook_folder "$config_dir/settings.json"
   fi
 
   # Dangerous-flag heads-up — shown on EVERY path (incl. --defaults/non-interactive),
@@ -2476,7 +2536,7 @@ audit_log_entry() {
   local pats="$config_dir/hooks/lib/secret-patterns.json"
   [ -f "$pats" ] || pats="$CONFIG_SRC/hooks/lib/secret-patterns.json"
   local sanitized
-  sanitized="$(printf '%s\n' "$parsed" | bun "$REPO_DIR/shared/lib/render-audit-line.ts" "$core" "$pats" 2>/dev/null || true)"
+  sanitized="$(printf '%s\n' "$parsed" | (cd / && bun "$REPO_DIR/shared/lib/render-audit-line.ts" "$core" "$pats") 2>/dev/null || true)"
 
   say "${C_BOLD}Security audit log${C_RST} — ${config_dir} (${month})"
   [ "$skipped" -gt 0 ] && say "${skipped} unparseable line(s) skipped"
@@ -2510,6 +2570,7 @@ integrity_audit_entry() {
   say "${C_BOLD}Integrity audit${C_RST} — ${config_dir}"
   if ! jq -e '.version == 1 and (.files | type) == "object"' "$mf" >/dev/null 2>&1; then
     say "no integrity manifest found (or it is unreadable) — re-run the installer for this profile to create one."
+    [ ! -f "$config_dir/settings.json" ] || warn_hook_folder "$config_dir/settings.json"
     return 1
   fi
 
@@ -2565,6 +2626,7 @@ integrity_audit_entry() {
   # Settings that switch the kit off without changing anything the manifest hashes.
   # Warnings only: they are the user's call and not part of the drift verdict.
   if [ -f "$config_dir/settings.json" ]; then
+    warn_hook_folder "$config_dir/settings.json"
     if jq -e '.disableAllHooks == true' "$config_dir/settings.json" >/dev/null 2>&1; then
       warn "This profile's settings.json sets disableAllHooks —"
       warn "no hooks run while it is set, including the kit's guards and this integrity check."

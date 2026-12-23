@@ -648,7 +648,20 @@ import { accessSync, closeSync as closeSync2, constants as constants2, openSync 
 import { delimiter, join, resolve } from "path";
 
 // src/egress/own-file.ts
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
+function readUpTo(fd, maxBytes) {
+  const chunks = [];
+  for (let total = 0;; ) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+    const n = readSync(fd, chunk, 0, chunk.length, null);
+    if (n === 0)
+      return Buffer.concat(chunks).toString("utf8");
+    total += n;
+    if (total > maxBytes)
+      throw new Error("longer than the limit");
+    chunks.push(chunk.subarray(0, n));
+  }
+}
 function withOwnFile(file, maxBytes, use) {
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -669,14 +682,14 @@ function readRegularFile(file, maxBytes) {
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes)
       throw new Error("not a regular file of that size");
-    return readFileSync(fd, "utf8");
+    return readUpTo(fd, maxBytes);
   } finally {
     try {
       closeSync(fd);
     } catch {}
   }
 }
-var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readFileSync(fd, "utf8"));
+var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readUpTo(fd, maxBytes));
 
 // src/egress/installed-version.ts
 function findBinary(name, pathVar) {
@@ -746,7 +759,7 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
 
 // src/egress/keyword-lists.ts
 import { randomBytes as randomBytes2 } from "crypto";
-import { closeSync as closeSync3, mkdirSync, openSync as openSync3, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
+import { closeSync as closeSync3, mkdirSync, openSync as openSync3, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { homedir } from "os";
 import { isAbsolute, join as join2 } from "path";
 
@@ -1898,7 +1911,7 @@ function keywordsForVersion(version, dir = keywordListDir()) {
         return hit.list;
       let list = null;
       try {
-        list = parseList(readFileSync2(fd, "utf8"), version);
+        list = parseList(readUpTo(fd, MAX_LIST_BYTES), version);
       } catch {}
       cached.set(file, { id, list });
       return list;
@@ -2364,10 +2377,14 @@ function enabledClaudePlugins(root, readFile) {
   const enabled = isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
   return new Set(Object.keys(registry.plugins).filter((k) => enabled[k] === true));
 }
-function projectDisabledClaudePlugins(projectDir, readFile) {
+function projectDisabledClaudePlugins(projectDir, readFile, exists) {
   const disabled = new Set;
   for (const file of ["settings.json", "settings.local.json"]) {
-    const settings = readJson(readFile, join3(projectDir, ".claude", file));
+    const path = join3(projectDir, ".claude", file);
+    const raw = readFile(path);
+    if (raw === null && exists(path))
+      return () => true;
+    const settings = readJson(() => raw, path);
     if (!isObject(settings) || !isObject(settings.enabledPlugins))
       continue;
     for (const [k, v] of Object.entries(settings.enabledPlugins)) {
@@ -2375,7 +2392,7 @@ function projectDisabledClaudePlugins(projectDir, readFile) {
         disabled.add(k);
     }
   }
-  return disabled;
+  return (key) => disabled.has(key);
 }
 function detectAitc(harness, opts) {
   const exists = opts.exists ?? existsSync;
@@ -2399,7 +2416,7 @@ function detectAitc(harness, opts) {
   const markers = [];
   if (harness === "claude") {
     const projectDir = opts.projectDir !== undefined && isAbsolute2(opts.projectDir) ? resolve2(opts.projectDir) : null;
-    const projectDisabled = projectDir ? projectDisabledClaudePlugins(projectDir, readFile) : new Set;
+    const projectDisabled = projectDir ? projectDisabledClaudePlugins(projectDir, readFile, exists) : () => false;
     for (const r of roots) {
       const cache = join3(r, "plugins/cache");
       let enabled;
@@ -2410,7 +2427,7 @@ function detectAitc(harness, opts) {
             continue;
           enabled ??= enabledClaudePlugins(r, readFile);
           const key = `${d}@${marketplace}`;
-          if (enabled.has(key) && !projectDisabled.has(key))
+          if (enabled.has(key) && !projectDisabled(key))
             markers.push(join3(mk, d));
         }
       }

@@ -33,7 +33,7 @@ import { isAbsolute as isAbsolute2, join as join5 } from "path";
 // src/egress/keywords-refresh.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { randomBytes as randomBytes2 } from "crypto";
-import { closeSync as closeSync4, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, openSync as openSync4, renameSync as renameSync3, rmSync as rmSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "fs";
+import { closeSync as closeSync3, mkdirSync, mkdtempSync as mkdtempSync2, openSync as openSync3, readFileSync, renameSync as renameSync2, rmSync as rmSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import { dirname, join as join4 } from "path";
 
@@ -464,7 +464,8 @@ func main() {
 `;
 
 // scripts/trufflehog-keywords/main.go.txt
-var main_go_default = `package main
+var main_go_default = `// keywordDumpSource in src/egress/keywords-refresh.ts fills in the two marked lines for the release at hand.
+package main
 
 import (
 	"encoding/json"
@@ -473,53 +474,11 @@ import (
 
 	"github.com/trufflesecurity/trufflehog/v3/pkg/detectors"
 	"github.com/trufflesecurity/trufflehog/v3/pkg/engine/defaults"
-	"github.com/trufflesecurity/trufflehog/v3/pkg/feature"
+	//IMPORT
 )
 
 func main() {
-	// Every detector the CLI can run: turn on each detector feature flag so none is filtered out.
-	feature.BasetenDetectorEnabled.Store(true)
-	feature.BraintrustDetectorEnabled.Store(true)
-	feature.CloudflareApiTokenV2DetectorEnabled.Store(true)
-	feature.CloudflareGlobalApiKeyV2DetectorEnabled.Store(true)
-	feature.CloudinaryDetectorEnabled.Store(true)
-	feature.ComposioDetectorEnabled.Store(true)
-	feature.DatadogApiKeyDetectorEnabled.Store(true)
-	feature.DuffelTokenDetectorEnabled.Store(true)
-	feature.DuoDetectorEnabled.Store(true)
-	feature.EnigmaDetectorEnabled.Store(true)
-	feature.FigmaV3DetectorEnabled.Store(true)
-	feature.GitLabOAuthDetectorEnabled.Store(true)
-	feature.HashiCorpVaultBatchTokenDetectorEnabled.Store(true)
-	feature.HashiCorpVaultTokenDetectorEnabled.Store(true)
-	feature.HumioAPITokenDetectorEnabled.Store(true)
-	feature.IPInfoDetectorEnabled.Store(true)
-	feature.InfisicalDetectorEnabled.Store(true)
-	feature.KongKonnectDetectorEnabled.Store(true)
-	feature.LobDetectorEnabled.Store(true)
-	feature.MSTeamsWebhookV2DetectorEnabled.Store(true)
-	feature.NewRelicBrowserKeyDetectorEnabled.Store(true)
-	feature.NewRelicInsightsInsertKeyDetectorEnabled.Store(true)
-	feature.NewRelicInsightsQueryKeyDetectorEnabled.Store(true)
-	feature.NewRelicLicenseKeyDetectorEnabled.Store(true)
-	feature.NewRelicMobileAppTokenDetectorEnabled.Store(true)
-	feature.NewRelicUserKeyDetectorEnabled.Store(true)
-	feature.OctopusDeployDetectorEnabled.Store(true)
-	feature.OpenRouterDetectorEnabled.Store(true)
-	feature.PgAnalyzeReadKeyDetectorEnabled.Store(true)
-	feature.PineconeDetectorEnabled.Store(true)
-	feature.RedHatPyxisDetectorEnabled.Store(true)
-	feature.ResendDetectorEnabled.Store(true)
-	feature.RevDetectorEnabled.Store(true)
-	feature.ServalDetectorEnabled.Store(true)
-	feature.ShippoDetectorEnabled.Store(true)
-	feature.SolarwindsDetectorEnabled.Store(true)
-	feature.SonarCloudV2DetectorEnabled.Store(true)
-	feature.SonarQubeDetectorEnabled.Store(true)
-	feature.TlyDetectorEnabled.Store(true)
-	feature.UserDetectorEnabled.Store(true)
-	feature.WeightsAndBiasesV2DetectorEnabled.Store(true)
-	feature.WitDetectorEnabled.Store(true)
+	//FLAGS
 	out := map[string][]string{}
 	for _, d := range defaults.DefaultDetectors() {
 		name := fmt.Sprintf("%T", d)
@@ -1811,7 +1770,20 @@ import { accessSync, closeSync as closeSync2, constants as constants2, openSync 
 import { delimiter, join as join2, resolve } from "path";
 
 // src/egress/own-file.ts
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
+function readUpTo(fd, maxBytes) {
+  const chunks = [];
+  for (let total = 0;; ) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+    const n = readSync(fd, chunk, 0, chunk.length, null);
+    if (n === 0)
+      return Buffer.concat(chunks).toString("utf8");
+    total += n;
+    if (total > maxBytes)
+      throw new Error("longer than the limit");
+    chunks.push(chunk.subarray(0, n));
+  }
+}
 function withOwnFile(file, maxBytes, use) {
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -1826,7 +1798,7 @@ function withOwnFile(file, maxBytes, use) {
     } catch {}
   }
 }
-var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readFileSync(fd, "utf8"));
+var readOwnFile = (file, maxBytes) => withOwnFile(file, maxBytes, (fd) => readUpTo(fd, maxBytes));
 
 // src/egress/installed-version.ts
 function findBinary(name, pathVar) {
@@ -1895,7 +1867,6 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
 }
 
 // src/egress/keyword-lists.ts
-import { closeSync as closeSync3, mkdirSync, openSync as openSync3, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { isAbsolute, join as join3 } from "path";
 var MAX_LIST_BYTES = 8 * 1024 * 1024;
 var VERSION_RE = /^\d+\.\d+\.\d+$/;
@@ -1939,7 +1910,7 @@ function keywordsForVersion(version, dir = keywordListDir()) {
         return hit.list;
       let list = null;
       try {
-        list = parseList(readFileSync2(fd, "utf8"), version);
+        list = parseList(readUpTo(fd, MAX_LIST_BYTES), version);
       } catch {}
       cached.set(file, { id, list });
       return list;
@@ -1975,6 +1946,21 @@ function listFromDump(byDetector) {
   const refinedOwners = Object.fromEntries(Object.keys(REFINED_KEYWORDS).sort().map((k) => [k, [...new Set(Object.hasOwn(owners, k) ? owners[k] : [])].sort()]));
   return { keywords, refinedOwners };
 }
+function keywordDumpSource(tree) {
+  const defaults = readFileSync(join4(tree, "pkg", "engine", "defaults", "defaults.go"), "utf8");
+  const flags = [...new Set([...defaults.matchAll(/\bfeature\.([A-Z]\w*)/g)].map((m) => m[1]))];
+  return main_go_default.replace(`	//IMPORT
+`, flags.length ? `	"github.com/trufflesecurity/trufflehog/v3/pkg/feature"
+` : "").replace(`	//FLAGS
+`, flags.map((f) => `	feature.${f}.Store(true)
+`).join(""));
+}
+function dumpKeywords(tree, go) {
+  writeNew(join4(tree, "kwdump_main.go"), `//go:build ignore
+
+${keywordDumpSource(tree)}`);
+  return JSON.parse(run(go, ["run", "kwdump_main.go"], tree));
+}
 function run(cmd, args, cwd) {
   const r = spawnSync3(cmd, args, { cwd, encoding: "utf-8", maxBuffer: 1 << 28 });
   if (r.error)
@@ -1984,32 +1970,32 @@ function run(cmd, args, cwd) {
   return r.stdout;
 }
 function writeAtomic(file, body) {
-  mkdirSync2(dirname(file), { recursive: true, mode: 448 });
+  mkdirSync(dirname(file), { recursive: true, mode: 448 });
   const tmp = `${file}.${process.pid}.${randomBytes2(8).toString("hex")}.tmp`;
   let fd;
   let created = false;
   try {
-    fd = openSync4(tmp, "wx", 384);
+    fd = openSync3(tmp, "wx", 384);
     created = true;
-    writeFileSync3(fd, body);
-    closeSync4(fd);
+    writeFileSync2(fd, body);
+    closeSync3(fd);
     fd = undefined;
-    renameSync3(tmp, file);
+    renameSync2(tmp, file);
   } catch (e) {
     if (fd !== undefined)
       try {
-        closeSync4(fd);
+        closeSync3(fd);
       } catch {}
     if (created)
       try {
-        unlinkSync3(tmp);
+        unlinkSync2(tmp);
       } catch {}
     throw e;
   }
 }
 function writeNew(file, body) {
   rmSync2(file, { force: true });
-  writeFileSync3(file, body, { flag: "wx", mode: 384 });
+  writeFileSync2(file, body, { flag: "wx", mode: 384 });
 }
 var say = (line) => {
   process.stdout.write(`guard-core: ${line}
@@ -2051,10 +2037,7 @@ function keywordsRefresh(dir = keywordListDir()) {
     const source = run(git, ["-C", tree, "rev-parse", "HEAD"]).trim();
     if (!/^[0-9a-f]{40}$/.test(source))
       throw new Error(`git rev-parse: unexpected output ${JSON.stringify(source.slice(0, 80))}`);
-    writeNew(join4(tree, "kwdump_main.go"), `//go:build ignore
-
-${main_go_default}`);
-    const { keywords, refinedOwners } = listFromDump(JSON.parse(run(go, ["run", "kwdump_main.go"], tree)));
+    const { keywords, refinedOwners } = listFromDump(dumpKeywords(tree, go));
     if (keywords.length === 0)
       throw new Error("the keyword dump holds no keywords");
     const extractor = join4(work, "corpus_main.go.txt");
