@@ -36,7 +36,8 @@
  *   - Trusted-bootstrap sidecar missing → no exemptions, silent. Unreadable, corrupt, or
  *     wrong shape → no exemptions, loud warning. Stale sourceHash → exemptions still apply,
  *     loud warning to re-run the installer. Never a crash.
- *   - Unparseable stdin → fail open, but loudly (stderr).
+ *   - Reading stdin fails → block: the command was never seen. Unparseable stdin → fail open, but
+ *     loudly (stderr). Empty stdin → allow, silently.
  *   - Any unexpected error → fail open, loudly.
  * Requires: bun.
  */
@@ -363,7 +364,7 @@ const BLOCK_MSG: Record<RuleId, (detail?: string) => string> = {
   'mcp-input-unscannable': () => '🚨 BLOCKED (command-guard): command was rejected as an unscannable MCP input (mcp-input-unscannable).',
 };
 const NOTICE_MSG: Record<string, (m: string) => string | null> = {
-  'scanner-unavailable': () => '⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).',
+  'scanner-unavailable': () => '⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).',
   'parse-degraded': () => '⚠️ command-guard: command too complex to parse precisely — falling back to strict structural checks (may over-block).',
   'org-stale': () => '⚠️ command-guard: aka-claude-tools.config changed since install — any CT_EGRESS_PATTERNS edit is NOT active yet. Re-run ./install.sh to recompile the org-marker tier.',
   'org-pattern-invalid': () => null, // an invalid org pattern was always silent here
@@ -663,7 +664,11 @@ export async function run(raw: string, env: HookEnv): Promise<{ code: 0 | 2; std
 
 if (import.meta.main) {
   let raw = '';
-  try { raw = readFileSync('/dev/stdin', 'utf-8'); } catch { /* unreadable stdin parses as empty: allowed */ }
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.error(P + '🚨 BLOCKED (command-guard): the guard could not read its input, so this command was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without command-guard.');
+    process.exit(2);
+  }
   const r = await run(raw, process.env);
   if (r.stderr) process.stderr.write(r.stderr);
   process.exit(r.code);

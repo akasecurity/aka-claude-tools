@@ -96,12 +96,12 @@ don't specify one:
   prompt-injection phrasing in that returned content),
   rtk-safe (inert until stable `rtk` >= 0.49.0 is installed), responsive status line, shell-audit,
   the recommended nonessential-traffic toggles that don't touch Remote Control
-  (error-reporting-off, feedback-off, feedback-survey-off), the opt-out `/wrap-up`
-  command, the opt-out secure-deep-research workflow, the opt-out
-  harness-pointer, the opt-out notify-osc turn-notifier (quiet while a background task
-  runs), the opt-out prompt-guard (needs `bun`; warns, never blocks, on
+  (error-reporting-off, feedback-off, feedback-survey-off), the opt-in `/wrap-up`
+  command, the opt-in secure-deep-research workflow, the opt-in
+  harness-pointer, the opt-in notify-osc turn-notifier (quiet while a background task
+  runs), the opt-in prompt-guard (needs `bun`; warns, never blocks, on
   prompt-injection phrasing, a credential paired with a send/upload instruction, and
-  encoded shell blobs in what the user typed), the two opt-out traffic toggles telemetry-off (off by default
+  encoded shell blobs in what the user typed), the two opt-in traffic toggles telemetry-off (off by default
   because it turns off Remote Control) and autoupdater-off, and the opt-in sandbox
   addition (changes Bash behaviour in every session: enables Claude Code's native
   OS-level sandbox, which already merges secure-settings's credential Read-denies into

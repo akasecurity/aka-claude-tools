@@ -97,6 +97,12 @@
 #                      statusLine) that are missing or changed, then suggests
 #                      re-running the installer. Exits 0 when nothing differs, 1 on
 #                      any drift. Same profile resolution as --audit-log.
+#   --keywords-refresh [PROFILE_DIR]
+#                      Build the keyword list for the installed trufflehog and place it in
+#                      one profile's hooks/lib, where its guards read it, then record it
+#                      in the integrity manifest. A list there that the manifest does not
+#                      vouch for is removed first. Same profile resolution as --audit-log.
+#                      `aka-claude-tools keywords refresh` runs this.
 
 set -euo pipefail
 
@@ -132,6 +138,9 @@ Flags:
   --audit [PROFILE_DIR]
                      Read-only: check one profile against its integrity manifest
                      (exit 0 clean, 1 on drift).
+  --keywords-refresh [PROFILE_DIR]
+                     Build the trufflehog keyword list for one profile's guards.
+                     Clones the trufflehog source from GitHub and runs Go code from it.
 
 Environment: CT_CONFIG_DIR (target profile dir), CT_ADDITIONS (comma-separated
 addition ids), CT_ALIAS (launcher name), CT_NONINTERACTIVE=1, NO_COLOR.
@@ -170,11 +179,13 @@ CT_AUDIT_MONTH="${CT_AUDIT_MONTH:-}"
 # invocation order. In every other mode a bare positional is ignored, never
 # captured; an unknown FLAG (anything starting with -) prints usage and exits 2.
 # `--audit [PROFILE_DIR]` takes the same optional positional, captured the same way.
+# `--keywords-refresh [PROFILE_DIR]` too.
 CT_AUDIT_MODE=0
+CT_KEYWORDS_MODE=0
 CT_AUDIT_PROFILE_ARG=""
 _audit_log_requested=0
 for _a in "$@"; do
-  case "$_a" in --audit-log|--audit) _audit_log_requested=1; break ;; esac
+  case "$_a" in --audit-log|--audit|--keywords-refresh) _audit_log_requested=1; break ;; esac
 done
 # `--month YYYY-MM` takes a value; a plain `for arg in "$@"` can't peek the next
 # token, so track "the previous arg was --month" across iterations instead.
@@ -193,6 +204,7 @@ for arg in "$@"; do
     --enumerate)       CT_ENUMERATE=1; export CT_NONINTERACTIVE=1 ;;
     --audit-log)       CT_AUDIT_LOG_MODE=1; export CT_NONINTERACTIVE=1 ;;
     --audit)           CT_AUDIT_MODE=1; export CT_NONINTERACTIVE=1 ;;
+    --keywords-refresh) CT_KEYWORDS_MODE=1; export CT_NONINTERACTIVE=1 ;;
     --month)           _prev_flag="--month" ;;
     -*)                printf 'install.sh: unknown flag: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
     *)                 [ "$_audit_log_requested" = "1" ] && CT_AUDIT_PROFILE_ARG="$arg" ;;
@@ -206,7 +218,8 @@ ensure_dep jq "jq (required)" 1
 # The claude-CLI check and the banner are installer chrome — skip them in --apply
 # (engine) mode, which is invoked programmatically and only needs jq.
 if [ "$CT_APPLY" != "1" ] && [ "$CT_ALIAS_MODE" != "1" ] && [ "$CT_DELETE_ALIAS" != "1" ] \
-   && [ "$CT_ENUMERATE" != "1" ] && [ "$CT_AUDIT_LOG_MODE" != "1" ] && [ "$CT_AUDIT_MODE" != "1" ]; then
+   && [ "$CT_ENUMERATE" != "1" ] && [ "$CT_AUDIT_LOG_MODE" != "1" ] && [ "$CT_AUDIT_MODE" != "1" ] \
+   && [ "$CT_KEYWORDS_MODE" != "1" ]; then
   command -v claude >/dev/null 2>&1 || warn "claude CLI not found on PATH — the alias will still be written, but install Claude Code to use it."
   # bun (the guard hooks) and trufflehog (the secret scans) are checked/offered when those
   # additions are selected — see the build step below.
@@ -318,6 +331,54 @@ prune_hook_regs() {
         | from_entries ))
       | (if (.hooks // {}) == {} then del(.hooks) else . end)
     else . end'
+}
+
+# jq definitions shared by the two functions below. norm resolves the spellings of a path; plain is
+# true for "[ENV=x ...] <bun> [flags] <path> [args]": one command, with bun by name or absolute path,
+# and no part that depends on the folder it starts in (./x, ../x, --flag=file, env -C, $PWD, a command's output).
+_AKA_BUN_HOOK_DEFS='
+  def unquote: gsub("[\u0027\"\\\\]"; "");
+  def norm: gsub("\\$\\{HOME\\}|\\$HOME"; $home) | gsub("\\$\\{CLAUDE_CONFIG_DIR\\}|\\$CLAUDE_CONFIG_DIR"; $cfg)
+    | gsub("~/"; $home + "/") | unquote;
+  def plain($path): (index($path)) as $i | $i != null
+    and (.[:$i] | test("^([A-Za-z_][A-Za-z0-9_]*=[^ ;&|\\n]* )*(/[^;&|\\n]*/)?bun (-[^ =;&|\\n]+(=/[^ ;&|\\n]*)? )*$"))
+    and (.[($i + ($path | length)):] | test("^( [^;&|<>()\\n]*)?$"))
+    and ([.[:$i], .[($i + ($path | length)):]] | any(test("(^|[ =])[.][.]?(/| |$)| -C |[$]([{]?PWD|[(])|`")) | not);
+'
+_kit_bun_hooks() { (cd "$CONFIG_SRC/hooks" && printf '%s\n' *.ts | jq -R . | jq -sc .); }
+
+# start_hooks_from_root <config_dir>  (settings on stdin → stdout)
+# Up to 0.5.6 the kit registered "<bun> <dir>/hooks/<hook>.ts", which starts bun in the session's
+# folder. Put `cd / &&` in front of every plain registration of a hook in this profile, also one the
+# user gave another bun path, flag or matcher: that keeps what they changed. The dedup below then
+# collapses an unchanged one with the kit's own. Anything else is left alone, since moving a longer
+# command to / could break it; warn_hook_folder names those. Idempotent.
+start_hooks_from_root() {
+  jq --arg home "$HOME" --arg cfg "$1" --argjson names "$(_kit_bun_hooks)" "$_AKA_BUN_HOOK_DEFS"'
+    def ours: norm as $c | any($names[]; (($cfg | unquote) + "/hooks/" + .) as $p | $c | plain($p));
+    if (.hooks|type)=="object" then
+      .hooks |= map_values( if type=="array" then map(
+        if type=="object" and (.hooks|type)=="array" then
+          .hooks |= map( if type=="object" and (.command|type)=="string" and (.command | ours)
+                         then .command |= "cd / && " + . else . end )
+        else . end ) else . end )
+    else . end'
+}
+
+# warn_hook_folder <settings.json>
+# Name every command that runs a kit hook with bun and does not begin with `cd / &&`: the ones
+# start_hooks_from_root left alone. Control characters are masked before they reach the terminal.
+warn_hook_folder() {
+  local open _c
+  open="$(jq -r --argjson names "$(_kit_bun_hooks)" '
+    [ (.hooks | objects | .[] | arrays | .[] | objects | .hooks | arrays | .[] | objects), (.statusLine | objects) ]
+    | map([.command, .args] | flatten | map(strings) | join(" ") | gsub("[\\x00-\\x1f\\x7f-\\x{9f}]"; " "))
+    | map(select( (startswith("cd / && ") | not) and test("bun")
+        and (gsub("[\u0027\"\\\\]"; "") as $c | any($names[]; . as $n | $c | test("/hooks/" + ($n | gsub("[.]"; "[.]")) + "($|[^A-Za-z0-9_.])"))) ))
+    | unique[]' "$1" 2>/dev/null)" || return 0
+  [ -n "$open" ] || return 0
+  warn "In $1 these commands may start in the session's folder. The installer changes only plain ones (see 0.5.7 in CHANGELOG.md):"
+  printf '%s\n' "$open" | while IFS= read -r _c; do warn "  $_c"; done
 }
 
 # prune_hook_regs_resolving <config_dir> <add-json>  (settings on stdin → stdout)
@@ -921,11 +982,11 @@ aitc_present() {
   local core="$CONFIG_SRC/hooks/lib/guard-core.js" d
   dep_usable bun || return 1
   if [ -n "${1:-}" ]; then
-    [ "$(bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$1" 2>/dev/null)" = present ]; return
+    [ "$(cd / && bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$1" 2>/dev/null)" = present ]; return
   fi
   for d in "$HOME/.claude" "$HOME"/.claude-*; do
     [ -d "$d" ] || continue
-    [ "$(bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$d" 2>/dev/null)" = present ] && return 0
+    [ "$(cd / && bun "$REPO_DIR/shared/lib/aitc-status.ts" "$core" "$d" 2>/dev/null)" = present ] && return 0
   done
   return 1
 }
@@ -946,9 +1007,12 @@ offer_aitc() {
     say "    ${C_GRN}/plugin marketplace add akasecurity/marketplace${C_RST}"
     say "    ${C_GRN}/plugin install ai-tc@akasecurity${C_RST}"
     say "    ${C_GRN}/aka:setup${C_RST}"
+    say "  ${C_BOLD}In the setup, choose block or redact for secrets.${C_RST} By default ai-tc only warns"
+    say "  about them."
     say "  ${C_DIM}Docs: https://akasecurity.github.io/ai-tc-docs/${C_RST}"
   else
-    say "  ${C_DIM}Later, in Claude Code: /plugin install ai-tc@akasecurity${C_RST}"
+    say "  ${C_DIM}Later, in Claude Code: /plugin install ai-tc@akasecurity, then /aka:setup${C_RST}"
+    say "  ${C_DIM}Choose block or redact for secrets there; by default ai-tc only warns.${C_RST}"
   fi
 }
 
@@ -1087,7 +1151,7 @@ compile_org_sidecar() {
     # And as a JS RegExp, when bun is present (the JS consumer). The portable subset is
     # JS-valid by construction, so this only catches malformed patterns.
     if dep_usable bun; then
-      bun -e 'try{new RegExp(process.argv[1])}catch(e){console.error(String(e));process.exit(1)}' "$pat" 2>/dev/null \
+      (cd / && bun -e 'try{new RegExp(process.argv[1])}catch(e){console.error(String(e));process.exit(1)}' "$pat") 2>/dev/null \
         || die "CT_EGRESS_PATTERNS in $cfg is not a valid JavaScript RegExp (command-guard could not compile it). Fix it, then re-run."
     fi
   fi
@@ -1454,7 +1518,8 @@ apply_additions() {
     for ((_i=0; _i<${#_want[@]}; _i++)); do
       _aid="${_want[$_i]}"
       [ -z "$_aid" ] && continue
-      printf '%s\n' "$_known" | grep -qxF -- "$_aid" || die "CT_ADDITIONS: unknown addition id: $_aid"
+      # not a pipe into grep -q: that stops at the first match, and pipefail then reports printf's SIGPIPE
+      case $'\n'"$_known"$'\n' in *$'\n'"$_aid"$'\n'*) ;; *) die "CT_ADDITIONS: unknown addition id: $_aid" ;; esac
       _sel_ids="${_sel_ids}${_aid} "
     done
     isay "  ${C_DIM}Additions from \$CT_ADDITIONS:${C_RST}${_sel_ids}"
@@ -1549,6 +1614,9 @@ apply_additions() {
   # `/hooks/<file>` suffix stays outside the quotes, so the command still ends with the
   # literal "/hooks/<file>" the prune/registration checks anchor on (… endswith "/x.ts").
   # config_dir is already absolute + $HOME-expanded here.
+  # Every bun command starts with `cd / &&`: bun reads settings from the folder it starts in, and a
+  # hook starts in the session's folder, which belongs to the repo and not to the user. The hooks take
+  # the session's folder from their input.
   local cqd; cqd="$(cfg_token "$config_dir")"
   is_selected secure-settings "$_sel_ids" && add="$(jq -s '.[0] * .[1]' <(printf '%s' "$add") "$CONFIG_SRC/settings.base.json")"
   # Opt-in nonessential-traffic opt-outs, each an independent env toggle. Kept OUT of
@@ -1628,7 +1696,7 @@ apply_additions() {
     # no SearXNG server is configured. leak-guard.ts's tool-name gate admits the same set.
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # statusline/rtk-safe): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/leak-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/leak-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"WebSearch|WebFetch|mcp__searxng__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     # Optional: stronger secret detection. Degrades to regex tiers without it.
     ensure_dep trufflehog "trufflehog (leak-guard secret detection)" 0 || true
@@ -1658,7 +1726,7 @@ apply_additions() {
     # may not have bun on PATH (non-interactive subshells); a bare shebang would
     # silently fail to launch and the guard would be a no-op. Both tokens are
     # shq()-quoted (bun path + the script's dir) so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/command-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/command-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"Bash",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "command-guard enabled (bun: $bun_bin)"
     # Optional: stronger Bash secret detection (command-guard runs trufflehog on
@@ -1675,7 +1743,7 @@ apply_additions() {
     # leak-guard scans those as web egress, mcp-guard applies the server policy to them.
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # leak-guard): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/mcp-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/mcp-guard.ts" \
       '.hooks.PreToolUse += [{matcher:"mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "mcp-guard enabled (bun: $bun_bin)"
     # No trufflehog offer here: mcp-guard runs the regex tiers only (it fires on every
@@ -1690,7 +1758,7 @@ apply_additions() {
     # PostToolUse, on the tool's OUTPUT rather than its input — the other guards above
     # are all PreToolUse. Register with bun's ABSOLUTE path (same two-token quoted shape
     # as the other bun hooks): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/post-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/post-guard.ts" \
       '.hooks.PostToolUse += [{matcher:"WebFetch|WebSearch|Read|mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "post-guard enabled (bun: $bun_bin)"
   fi
@@ -1704,7 +1772,7 @@ apply_additions() {
     # UserPromptSubmit has no matcher (it fires on every submitted prompt, not a tool
     # call). Register with bun's ABSOLUTE path (same two-token quoted shape as the other
     # bun hooks): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/prompt-guard.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/prompt-guard.ts" \
       '.hooks.UserPromptSubmit += [{hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "prompt-guard enabled (bun: $bun_bin)"
   fi
@@ -1717,7 +1785,7 @@ apply_additions() {
     place_file "$CONFIG_SRC/hooks/rtk-safe.ts" "$config_dir/hooks" +x
     # Register with bun's ABSOLUTE path (same two-token quoted shape as command-guard/
     # statusline): both tokens shq()-quoted so spaces/metachars/quotes don't split.
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/rtk-safe.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/rtk-safe.ts" \
       '.hooks.PreToolUse += [{matcher:"Bash",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     # Read-only rtk allowlist: the rewrite changes the command string, so the
     # user's existing allow rules (e.g. Bash(git status:*)) no longer match the
@@ -1745,7 +1813,7 @@ apply_additions() {
     # both tokens shq()-quoted so spaces/metachars/quotes in the bun path or config dir
     # don't split, and the command still ends with the literal "/hooks/statusline.ts"
     # the prune/stash matchers anchor on (after quote-normalization).
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/statusline.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/statusline.ts" \
       '.statusLine = {type:"command",command:$cmd,refreshInterval:2}' <<<"$add")"
     # Optional location pin for accurate weather (default: auto-detect by IP).
     isay ""
@@ -1788,7 +1856,7 @@ apply_additions() {
   if [ "$_any_bun" = "1" ]; then
     local bun_bin; bun_bin="$(command -v bun)"
     place_file "$CONFIG_SRC/hooks/integrity-check.ts" "$config_dir/hooks" +x
-    add="$(jq --arg cmd "$(shq "$bun_bin") $cqd/hooks/integrity-check.ts" \
+    add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/integrity-check.ts" \
       '.hooks.SessionStart += [{hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
   fi
   if is_selected wrap-up "$_sel_ids"; then
@@ -1852,6 +1920,7 @@ apply_additions() {
       die "$config_dir/settings.json is not valid JSON (corrupt or truncated). Fix it, or move it aside (e.g. mv settings.json settings.json.bak), then re-run."
     fi
     existing="$(cat "$config_dir/settings.json")"
+    [ -n "$existing" ] || existing='{}' # an empty file
     # Coerce wrong-TYPED (but valid-JSON) kit-managed fields to safe shapes so the
     # merge/prune jq can't crash on them — e.g. permissions.deny as a string, which
     # Claude Code itself simply ignores. Refusing here would leave the user
@@ -2052,7 +2121,7 @@ apply_additions() {
   if [ "$_any_bun" != "1" ]; then
     rm -f "$config_dir/hooks/lib/guard-core.js" "$config_dir/hooks/lib/guard-core.d.ts" \
       "$config_dir/hooks/lib/guard-core.lock.json" "$config_dir/hooks/lib/audit.ts" \
-      "$config_dir/hooks/lib/managed-settings.jq"
+      "$config_dir/hooks/lib/managed-settings.jq" "$config_dir"/hooks/lib/trufflehog-keywords-*.json
     rmdir "$config_dir/hooks/lib" 2>/dev/null || true
   fi
 
@@ -2085,6 +2154,10 @@ apply_additions() {
       ok "Removed renamed/retired kit hook '$_hb' (managed-marker)"
     done
   fi
+
+  # 4d-pre2b. Registrations from before 0.5.7 start bun in the session's folder. Runs before the two
+  # steps below, which compare commands with the ones the kit adds now.
+  [ "$existing" != "{}" ] && existing="$(printf '%s' "$existing" | start_hooks_from_root "$config_dir")"
 
   # 4d-pre3. Superseded kit-MATCHER migration. When the kit BROADENS a hook's matcher
   # across versions (leak-guard "WebSearch|WebFetch" → "…|mcp__searxng__", #59), the hook
@@ -2154,9 +2227,12 @@ apply_additions() {
   # just-"uninstalled" registrations survive on disk. Still no empty file is
   # created on a fresh install that selected nothing.
   if [ "$add" != "{}" ] || [ "$existing" != "{}" ] || [ -f "$config_dir/settings.json" ]; then
+    # A step above that printed nothing must not cost the user their settings.
+    [ -n "$existing" ] || die "could not read $config_dir/settings.json; it was not changed."
     merge_settings "$existing" "$add" > "$config_dir/settings.json.tmp"
     mv "$config_dir/settings.json.tmp" "$config_dir/settings.json"
     ok "Wrote $config_dir/settings.json"
+    warn_hook_folder "$config_dir/settings.json"
   fi
 
   # Dangerous-flag heads-up — shown on EVERY path (incl. --defaults/non-interactive),
@@ -2460,7 +2536,7 @@ audit_log_entry() {
   local pats="$config_dir/hooks/lib/secret-patterns.json"
   [ -f "$pats" ] || pats="$CONFIG_SRC/hooks/lib/secret-patterns.json"
   local sanitized
-  sanitized="$(printf '%s\n' "$parsed" | bun "$REPO_DIR/shared/lib/render-audit-line.ts" "$core" "$pats" 2>/dev/null || true)"
+  sanitized="$(printf '%s\n' "$parsed" | (cd / && bun "$REPO_DIR/shared/lib/render-audit-line.ts" "$core" "$pats") 2>/dev/null || true)"
 
   say "${C_BOLD}Security audit log${C_RST} — ${config_dir} (${month})"
   [ "$skipped" -gt 0 ] && say "${skipped} unparseable line(s) skipped"
@@ -2494,6 +2570,7 @@ integrity_audit_entry() {
   say "${C_BOLD}Integrity audit${C_RST} — ${config_dir}"
   if ! jq -e '.version == 1 and (.files | type) == "object"' "$mf" >/dev/null 2>&1; then
     say "no integrity manifest found (or it is unreadable) — re-run the installer for this profile to create one."
+    [ ! -f "$config_dir/settings.json" ] || warn_hook_folder "$config_dir/settings.json"
     return 1
   fi
 
@@ -2549,6 +2626,7 @@ integrity_audit_entry() {
   # Settings that switch the kit off without changing anything the manifest hashes.
   # Warnings only: they are the user's call and not part of the drift verdict.
   if [ -f "$config_dir/settings.json" ]; then
+    warn_hook_folder "$config_dir/settings.json"
     if jq -e '.disableAllHooks == true' "$config_dir/settings.json" >/dev/null 2>&1; then
       warn "This profile's settings.json sets disableAllHooks —"
       warn "no hooks run while it is set, including the kit's guards and this integrity check."
@@ -2569,6 +2647,57 @@ integrity_audit_entry() {
   return 1
 }
 
+# ── --keywords-refresh entry: the trufflehog keyword list of one profile ─────────
+# The guards skip trufflehog for a text that holds none of its keywords. The kit ships
+# the keyword list of one trufflehog version; this builds the list for the installed one.
+# A list decides which texts are not scanned, so the guards read it only from their own
+# hooks/lib, and only a list this run built is recorded in the integrity manifest.
+#
+# guard-core keeps a list that is already there. One the manifest does not record, or
+# records with another hash, is therefore removed first and never adopted.
+#
+# bun runs from /, because it also loads a bunfig.toml and .env from the directory it is
+# started in. GOWORK=off, because go also reads a go.work file in any folder above the
+# source it builds. Exits with guard-core's code; 1 when the profile is not fit for a list.
+keywords_refresh_entry() {
+  local config_dir="${CT_AUDIT_PROFILE_ARG:-${CT_CONFIG_DIR:-$HOME/.claude}}"
+  config_dir="${config_dir/#\~/$HOME}"
+  case "$config_dir" in /*) ;; *) config_dir="$PWD/$config_dir" ;; esac
+  [ -d "$config_dir" ] || die "no such profile folder: $config_dir"
+  config_dir="$(cd "$config_dir" && pwd -P)"
+  local mf="$config_dir/.aka-integrity.json" lib="$config_dir/hooks/lib" f rel h rc=0 tmp
+  command -v bun >/dev/null 2>&1 || die "keywords refresh needs bun on PATH"
+  jq -e '.version == 1 and (.files | type) == "object"' "$mf" >/dev/null 2>&1 \
+    || die "$config_dir is not a profile this installer set up; name one: aka-claude-tools keywords refresh <profile folder>"
+  cmp -s "$CONFIG_SRC/hooks/lib/guard-core.js" "$lib/guard-core.js" \
+    || die "the guards in $config_dir are not this version's; re-run the installer for that profile first"
+
+  for f in "$lib"/trufflehog-keywords-*.json; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    rel="hooks/lib/${f##*/}"
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      h="$(sha256_file "$f")"
+      jq -e --arg k "$rel" --arg h "$h" '.files[$k] == $h' "$mf" >/dev/null 2>&1 && continue
+    fi
+    rm -f "$f"
+    warn "Removed a keyword list the installer did not record: $rel"
+  done
+
+  ( cd / && exec env GOWORK=off bun "$REPO_DIR/shared/lib/guard-core-cli.js" keywords refresh --dir "$lib" ) || rc=$?
+
+  # Every list left is one the manifest already vouched for or one just built.
+  tmp="$mf.tmp.$$"
+  if ! integrity_hash_files "$config_dir" "hooks/lib/trufflehog-keywords-" \
+       | jq --slurpfile m "$mf" '. as $lists | $m[0]
+           | .files |= (with_entries(select(.key | startswith("hooks/lib/trufflehog-keywords-") | not)) + $lists)' > "$tmp" \
+     || ! mv -f "$tmp" "$mf"; then
+    rm -f "$tmp"
+    warn "Could not record the keyword list; --audit will name it as unexpected."
+    [ "$rc" != 0 ] || rc=1
+  fi
+  return "$rc"
+}
+
 # Run the installer only when EXECUTED, not when SOURCED. Sourcing the script (with
 # its top-level definitions) lets the test suite reach the pure helpers above
 # (merge_settings, prune_hook_regs, setup_alias, …) without performing an install.
@@ -2581,5 +2710,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   elif [ "$CT_ENUMERATE" = "1" ];     then enumerate_entry
   elif [ "$CT_AUDIT_LOG_MODE" = "1" ]; then audit_log_entry
   elif [ "$CT_AUDIT_MODE" = "1" ];     then integrity_audit_entry
+  elif [ "$CT_KEYWORDS_MODE" = "1" ];  then keywords_refresh_entry
   else ct_main; fi
 fi

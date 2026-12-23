@@ -35,9 +35,9 @@ if command -v bun >/dev/null 2>&1; then
   [ -n "$cmd" ] && pass "command-guard registered (bun present)" || fail "command-guard registered (bun present)" "no command-guard.ts registration"
   assert_ok "command-guard registered under the Bash matcher" \
     bash -c "jq -e '[.hooks.PreToolUse[] | select(.matcher==\"Bash\") | .hooks[].command | select(endswith(\"/command-guard.ts\"))] | length == 1' '$S' >/dev/null"
-  # The interpreter is invoked by ABSOLUTE path (shell-quoted, so a config dir with
-  # spaces is safe): the command starts with `/` or `'/`.
-  case "$cmd" in /*|\'/*) pass "command-guard uses an absolute interpreter path" ;; *) fail "command-guard uses an absolute interpreter path" "not absolute: $cmd" ;; esac
+  # The command starts from / (test_scn_hook_folder), then invokes the interpreter by ABSOLUTE path
+  # (shell-quoted, so a config dir with spaces is safe).
+  case "$cmd" in "cd / && /"*|"cd / && '/"*) pass "command-guard uses an absolute interpreter path" ;; *) fail "command-guard uses an absolute interpreter path" "not absolute: $cmd" ;; esac
   case "$cmd" in *bun*command-guard.ts) pass "command-guard launched via bun" ;; *) fail "command-guard launched via bun" "no 'bun' in: $cmd" ;; esac
 else
   pass "bun absent — command-guard registration shape skipped (per installer contract)"

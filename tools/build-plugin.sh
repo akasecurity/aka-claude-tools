@@ -10,8 +10,9 @@ rm -rf "$OUT"; mkdir -p "$OUT/.claude-plugin" "$HK"
 # manifest
 jq -n --arg v "$(cat VERSION)" '{
   name:"aka-claude-tools", version:$v, author:{name:"AKA Security"},
+  network:{hosts:[]},
   homepage:"https://akasecurity.io", repository:"https://github.com/akasecurity/aka-claude-tools",
-  description:"AKA Claude Tools guard hooks (command-guard, leak-guard, mcp-guard, post-guard) for your active profile. Requires bun. If bun is missing, the guards fail OPEN (the tool call proceeds) and announce themselves inactive at session start; with bun present, mcp-guard blocks on its own errors. For the full hardened ISOLATED profile (credential-read denies, rtk-safe permission allowlist, status line, alias), install the full kit — see the project README for npm, Homebrew, and installer options."
+  description:"AKA Claude Tools guard hooks (command-guard, leak-guard, mcp-guard, post-guard) for your active profile. Requires bun. If bun is missing, the guards fail OPEN (the tool call proceeds) and announce themselves inactive at session start; with bun present, command-guard, leak-guard and mcp-guard block a call whose input they cannot read, and mcp-guard blocks on any error of its own. For the full hardened ISOLATED profile (credential-read denies, rtk-safe permission allowlist, status line, alias), install the full kit — see the project README for npm, Homebrew, and installer options."
 }' > "$OUT/.claude-plugin/plugin.json"
 
 # copy launcher + preflight + guard server/client + shared lib (secret-patterns.json for defense-in-depth,

@@ -73,7 +73,7 @@ const BLOCK_MSG: Record<RuleId, (server: string) => string> = {
 };
 const NOTICE_MSG: Record<string, string> = {
   // Not emitted while the scanner is pinned to 'clean'; kept for completeness.
-  'scanner-unavailable': 'warn — trufflehog not installed; secret detection degraded to the regex tiers (org markers and shared key shapes).',
+  'scanner-unavailable': 'warn — trufflehog is not installed or could not finish the scan; secret detection degraded to the regex tiers (org markers and shared key shapes).',
   'org-stale': 'warn — aka-claude-tools.config changed since install; the org-marker tier is using the last-compiled patterns. Re-run the installer to recompile them.',
   'org-pattern-invalid': 'warn — the compiled org-marker pattern is not a valid regex; org-marker tier skipped. Re-run the installer.',
 };
@@ -184,7 +184,12 @@ function coreUnavailable(say: Say): never {
 async function main(read: () => string, say: Say): Promise<never> {
   // An unparseable or non-object body, or one without a string tool_name, throws into
   // the top-level catch and blocks.
-  const parsed: unknown = JSON.parse(read());
+  let raw: string;
+  try { raw = read(); } catch {
+    say(P + 'blocked — the guard could not read its input, so this MCP call was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without mcp-guard.');
+    exit(2);
+  }
+  const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('hook input is not a JSON object');
   }
@@ -317,7 +322,8 @@ export async function run(read: () => string): Promise<{ code: 0 | 2; stderr: st
 // Only runs when executed directly, so importing for a test or the guard server never reads
 // stdin or exits.
 if (import.meta.main) {
-  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  const r = await run(() => readFileSync(0, 'utf-8'));
   // console.error rather than process.stderr.write: bun flushes it before process.exit.
   if (r.stderr) console.error(r.stderr.slice(0, -1));
   process.exit(r.code);

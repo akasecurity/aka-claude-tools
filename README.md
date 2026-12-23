@@ -50,7 +50,7 @@ adds the guardrails for the obvious foot-guns:
 
 Nineteen small pieces, eleven on by default and eight opt-in. Each stands alone. Take what you want.
 
-**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching on egress. It does not detect PII, PHI, or cardholder data, and it does not redact. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. The two compose: posture from claude-tools, detection from ai-tc.
+**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching on egress. It does not detect PII, PHI, or cardholder data, and it does not redact. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from claude-tools, detection from ai-tc.
 
 ## Quick start
 
@@ -358,6 +358,25 @@ This is the Claude Code kit. A Codex counterpart is in the works, plus an agent
 [`trufflehog`](https://github.com/trufflesecurity/trufflehog) for stronger secret detection,
 [`rtk`](https://github.com/rtk-ai/rtk) for the rewrite addition. The installer checks each
 and offers to install it (with your consent) via your package manager. macOS or Linux.
+
+The guards skip trufflehog for a text of at most 8,000 bytes that holds nothing trufflehog looks for: none of its
+keywords, and nothing it would decode first. A few keywords that ordinary text is full of, such as `github` or
+`https://`, count only together with a value in the shape of a matching secret. The kit's own secret patterns
+check every text the guards scan. This needs a keyword list for the installed trufflehog version, and the kit
+and the plugin ship the one for 3.100.1. With another version trufflehog gets every outbound command and web
+query the guards scan, which is slower, and a guard warns `trufflehog prefilter off` once a day. The warning
+says to run `guard-core keywords refresh`; in this kit the command that builds the list for your version is:
+
+```bash
+npx @akasecurity/claude-tools keywords refresh <profile folder>   # default: ~/.claude
+```
+
+With Homebrew or a global install the command is `aka-claude-tools keywords refresh`; from a checkout,
+`./install.sh --keywords-refresh`. It needs `bun`, `git`, `go` and `trufflehog` on your PATH, clones the
+trufflehog source from GitHub and runs Go code from it. The list goes into the profile's `hooks/lib` and is
+covered by the integrity check. Re-running the installer removes it, so refresh again afterwards. The plugin
+install has no such command: with a trufflehog version other than 3.100.1 trufflehog gets every outbound
+command and web query its guards scan.
 
 ## Acknowledgments
 

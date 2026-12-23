@@ -6,18 +6,16 @@
  *
  * Warns, never blocks: this hook is the inverse of the PreToolUse egress guards. It has
  * no rule to enforce and no call to deny — a human typed this prompt, so there is nothing
- * to fail closed against. It ALWAYS exits 0 and never prints its own error output; the
- * worst outcome of anything going wrong here is a missed warning, never a blocked prompt
- * and never a confusing error line in the transcript.
+ * to fail closed against. It ALWAYS exits 0; the worst outcome of anything going wrong
+ * here is a missed warning, never a blocked prompt. The one failure it reports is input it
+ * could not read at all, because then no prompt is ever checked.
  *
  * Detection is the vendored guard-core's scanPrompt (lib/guard-core.js): a regex marker
  * scan for prompt-injection phrasing ("ignore previous instructions", …), a credential
  * value paired with a send/post/upload verb (using the shared lib/secret-patterns.json
  * corpus, the same one the egress guards read), and a base64/hex blob that decodes to a
- * shell command. Skipped where ai-tc is present and enabled for this profile: ai-tc
- * covers prompt content detection there, so this hook narrows to the injection-marker
- * check alone (scanPrompt's `injectionOnly`), the one class ai-tc doesn't already cover
- * for this event.
+ * shell command. Where ai-tc is present and enabled for this profile, secrets are left to
+ * it: the credential check is skipped, the other two still run.
  *
  * Output channel: a UserPromptSubmit hook's plain stdout is fed to Claude, not shown to
  * the user, and its plain stderr on exit 0 is not part of the documented contract either
@@ -30,7 +28,8 @@
  * (that channel injects text into the model's context, which is the opposite of what a
  * human-facing warning should do) and never relying on stderr.
  *
- * FAIL STATES (all silent, all exit 0 — never blocks, never errors of its own):
+ * FAIL STATES (all exit 0 — never blocks; all silent except the first):
+ *   - Reading stdin fails → one `systemMessage` notice that the prompt was not checked.
  *   - guard-core missing, unloadable, incompatible (missing exports), or throwing →
  *     no warning, exit 0.
  *   - Unparseable stdin, a body that isn't a JSON object, or a missing/non-string
@@ -92,9 +91,15 @@ function isPluginInstall(): boolean {
 }
 
 async function main(): Promise<void> {
+  let raw = '';
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  try { raw = readFileSync(0, 'utf-8'); } catch {
+    console.log(JSON.stringify({ systemMessage: 'prompt-guard: the guard could not read its input, so this prompt was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without prompt-guard.' }));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync('/dev/stdin', 'utf-8'));
+    parsed = JSON.parse(raw);
   } catch {
     return;
   }
@@ -122,13 +127,13 @@ async function main(): Promise<void> {
   } catch { aitcPresent = false; }
 
   // Missing/corrupt patterns quietly disables the credential-pairing tier (scanPrompt's
-  // `pats &&` guard) without disabling the injection-marker or encoded-shell checks —
-  // deliberately narrower than `injectionOnly`, which also skips encoded-shell.
+  // `pats &&` guard) without disabling the injection-marker or encoded-shell checks.
+  // With ai-tc present the same tier is off, because secrets are left to ai-tc.
   const patterns = core.parsePatterns(loadPatternsRaw());
 
   let notices: unknown;
   try {
-    notices = core.scanPrompt(prompt, { injectionOnly: aitcPresent, patterns });
+    notices = core.scanPrompt(prompt, { patterns: aitcPresent ? null : patterns });
     if (!Array.isArray(notices)) return;
   } catch {
     return;
@@ -172,8 +177,8 @@ async function main(): Promise<void> {
   } catch { /* nothing we can do; still exit 0 below */ }
 }
 
-// Never blocks, never prints its own errors: every path — success, any recognised
-// failure, or an unexpected throw — ends the same way, exit 0 with no output of its own.
+// Never blocks: every path — success, any recognised failure, or an unexpected throw — ends
+// with exit 0, and a throw reaching here prints nothing.
 if (import.meta.main) {
   try {
     await main();

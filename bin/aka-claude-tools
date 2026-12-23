@@ -24,4 +24,14 @@ if ! bun --version >/dev/null 2>&1; then
   done
 fi
 
+# `keywords refresh [profile folder]` builds the trufflehog keyword list for that
+# profile's guards; every other argument goes to the installer unchanged.
+if [ "${1:-}" = "keywords" ]; then
+  if [ "${2:-}" != "refresh" ] || [ "$#" -gt 3 ] || [[ "${3:-}" == -* ]]; then
+    echo "usage: aka-claude-tools keywords refresh [profile folder]" >&2; exit 2
+  fi
+  shift 2
+  exec "$pkg_dir/install.sh" --keywords-refresh "$@"
+fi
+
 exec "$pkg_dir/install.sh" "$@"

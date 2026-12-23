@@ -32,7 +32,7 @@ G="$H/command-guard.ts"
 # The exempted command is still an outbound (curl) command, so guard-core's outbound
 # secret-scan tier still runs and still shells out to trufflehog — the pipe-to-shell
 # exemption only concerns the structural block, not the scan. A host without trufflehog
-# would otherwise leak a real "trufflehog not installed" degradation notice into every
+# would otherwise leak a real "trufflehog is not installed" degradation notice into every
 # "no output" assertion below, making this test's outcome depend on host tooling. Stub a
 # deterministic, always-clean trufflehog on PATH (same technique as test_scn_mcp_guard.sh)
 # so the scan tier always finds nothing, regardless of what's actually installed.

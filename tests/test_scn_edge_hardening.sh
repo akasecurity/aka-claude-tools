@@ -30,7 +30,7 @@ assert_ok "leak-guard registration still matches by suffix" \
   bash -c "jq -e '[.hooks.PreToolUse[]?.hooks[].command]|any(endswith(\"/hooks/leak-guard.ts\"))' '$S' >/dev/null"
 # The stored command shell-quotes the dir (so the space is safe).
 assert_ok "command shell-quotes the config dir" \
-  bash -c "jq -e '[.hooks.PreToolUse[]?.hooks[].command]|any(startswith(\"'\''\"))' '$S' >/dev/null"
+  bash -c "jq -e '[.hooks.PreToolUse[]?.hooks[].command]|any(startswith(\"cd / && '\''\"))' '$S' >/dev/null"
 # And it actually RUNS through a shell despite the space (leak-guard allows benign).
 # The command is now host-PORTABLE ($HOME'<dir>'/…), so execute it with the SAME HOME
 # the install used — exactly as Claude Code runs hooks (the profile lives under $HOME).
@@ -43,7 +43,7 @@ case "$WGCMD" in *'$HOME'*) pass "leak-guard command is host-portable (uses \$HO
 case "$WGCMD" in *"$SB"*) fail "leak-guard command carries no absolute home literal" "found $SB in: $WGCMD" ;; *) pass "leak-guard command carries no absolute home literal" ;; esac
 # statusLine command is quoted + suffix-matchable too.
 assert_ok "statusLine command shell-quoted + suffix matches" \
-  bash -c "jq -e '(.statusLine.command|startswith(\"'\''\")) and (.statusLine.command|endswith(\"/hooks/statusline.ts\"))' '$S' >/dev/null"
+  bash -c "jq -e '(.statusLine.command|startswith(\"cd / && '\''\")) and (.statusLine.command|endswith(\"/hooks/statusline.ts\"))' '$S' >/dev/null"
 
 # ── B. nested \$comment never leaks; user keys preserved ─────────────────────
 # merge_settings is a pure helper — reach it by sourcing install.sh in a subshell.

@@ -20,7 +20,7 @@
   {
     "id": "cg-cred",
     "exit": 2,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): credential exfiltration — AWS access key id sent via an outbound tool.\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): credential exfiltration — AWS access key id sent via an outbound tool.\n",
     "stdout": ""
   },
   {
@@ -44,19 +44,19 @@
   {
     "id": "cg-org-hit",
     "exit": 2,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): outbound command matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): outbound command matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
     "stdout": ""
   },
   {
     "id": "cg-org-stale",
     "exit": 2,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ command-guard: aka-claude-tools.config changed since install — any CT_EGRESS_PATTERNS edit is NOT active yet. Re-run ./install.sh to recompile the org-marker tier.\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): outbound command matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ command-guard: aka-claude-tools.config changed since install — any CT_EGRESS_PATTERNS edit is NOT active yet. Re-run ./install.sh to recompile the org-marker tier.\n[aka-claude-tools SECURITY] 🚨 BLOCKED (command-guard): outbound command matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
     "stdout": ""
   },
   {
     "id": "cg-bootstrap-exempt",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
     "stdout": ""
   },
   {
@@ -68,25 +68,25 @@
   {
     "id": "cg-alert-post",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): curl HTTP upload (POST / --data) (allowed).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): curl HTTP upload (POST / --data) (allowed).\n",
     "stdout": ""
   },
   {
     "id": "cg-alert-wget",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): wget HTTP upload (--post-*) (allowed).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): wget HTTP upload (--post-*) (allowed).\n",
     "stdout": ""
   },
   {
     "id": "cg-alert-nc",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): netcat / ncat connection (allowed).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): netcat / ncat connection (allowed).\n",
     "stdout": ""
   },
   {
     "id": "cg-alert-socat",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): socat relay (allowed).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): socat relay (allowed).\n",
     "stdout": ""
   },
   {
@@ -147,13 +147,13 @@
   {
     "id": "cg-trufflehog-missing",
     "exit": 0,
-    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): curl HTTP upload (POST / --data) (allowed).\n",
+    "stderr": "[aka-claude-tools SECURITY] ⚠️ command-guard: trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n[aka-claude-tools SECURITY] ⚠️ egress alert (command-guard): curl HTTP upload (POST / --data) (allowed).\n",
     "stdout": ""
   },
   {
     "id": "lg-cred",
     "exit": 2,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\negress blocked (leak-guard): query contains a token or key value.\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\negress blocked (leak-guard): query contains a token or key value.\n",
     "stdout": ""
   },
   {
@@ -165,7 +165,7 @@
   {
     "id": "lg-allow",
     "exit": 0,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
     "stdout": ""
   },
   {
@@ -177,19 +177,19 @@
   {
     "id": "lg-org-hit",
     "exit": 2,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\negress blocked (leak-guard): query matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\negress blocked (leak-guard): query matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
     "stdout": ""
   },
   {
     "id": "lg-org-stale",
     "exit": 2,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\nwarn (leak-guard): aka-claude-tools.config changed since install but its org-egress patterns were not recompiled — the org-marker tier is using STALE patterns. Re-run ./install.sh to recompile. (Web egress is still scanned with the last-compiled patterns.)\negress blocked (leak-guard): query matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\nwarn (leak-guard): aka-claude-tools.config changed since install but its org-egress patterns were not recompiled — the org-marker tier is using STALE patterns. Re-run ./install.sh to recompile. (Web egress is still scanned with the last-compiled patterns.)\negress blocked (leak-guard): query matches an internal identifier from aka-claude-tools.config (hostname, IP, path, or username). Describe it generically instead.\n",
     "stdout": ""
   },
   {
     "id": "lg-org-invalid",
     "exit": 0,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\nwarn (leak-guard): the compiled org-marker pattern isn't a valid regex — org-marker tier skipped (not silently allowed). Re-run ./install.sh.\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\nwarn (leak-guard): the compiled org-marker pattern isn't a valid regex — org-marker tier skipped (not silently allowed). Re-run ./install.sh.\n",
     "stdout": ""
   },
   {
@@ -201,7 +201,7 @@
   {
     "id": "lg-trufflehog-missing",
     "exit": 0,
-    "stderr": "warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
+    "stderr": "warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).\n",
     "stdout": ""
   },
   {

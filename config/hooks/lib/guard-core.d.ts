@@ -105,8 +105,8 @@ export interface AitcDetectOptions {
 	 * This is a disable-only override: a project file setting a key to `true` never enables a
 	 * plugin that isn't already enabled at the profile level — project settings can only turn a
 	 * profile-enabled plugin off for this project, never turn on a plugin the profile didn't enable.
-	 * An unreadable or corrupt project settings file is ignored (treated as absent, not as
-	 * disabling anything), since the profile-level decision already stands on its own.
+	 * A project settings file that is there but cannot be read, or is over the size limit, counts
+	 * as disabling ai-tc, so the kit keeps scanning. A corrupt one is ignored (treated as absent).
 	 * A relative or missing `projectDir` is ignored; only an absolute path is read.
 	 */
 	projectDir?: string;

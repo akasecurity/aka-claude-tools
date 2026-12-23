@@ -218,9 +218,10 @@ if [ -z "$cmd" ]; then
   exit 1
 fi
 
-# The registered command is "<shq(bun_bin)> <config_dir>/hooks/command-guard.ts" —
-# the first shell token, unquoted, must be exactly the bundled bun's absolute path.
-first_token="$(eval "set -- $cmd"; printf '%s' "$1")"
+# The registered command is "cd / && <shq(bun_bin)> <config_dir>/hooks/command-guard.ts" —
+# the first shell token after `cd / &&`, unquoted, must be exactly the bundled bun's absolute path.
+case "$cmd" in "cd / && "*) ;; *) echo "FAIL: registered command-guard command does not start from /: $cmd"; exit 1 ;; esac
+first_token="$(eval "set -- ${cmd#cd / && }"; printf '%s' "$1")"
 if [ "$first_token" = "$bunbin" ]; then
   echo "  PASS: registered command-guard command's first token is the bundled bun ($first_token)"
 else

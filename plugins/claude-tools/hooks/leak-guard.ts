@@ -42,9 +42,10 @@
  *   - Org sidecar missing / unparseable / malformed / bad-regex → org tier INACTIVE
  *     (it is opt-in); a bad config is a loud WARNING, never a silent skip or a crash.
  *   - Config drifted from the compiled sidecar → advisory STALE warning, never blocks.
- *   - Unparseable stdin → fail open, but LOUDLY (stderr). (The old bash version warned +
- *     allowed only on a missing jq — its one fail-open; under bun there is no jq, so the
- *     equivalent fail-open is an unparseable hook input.)
+ *   - Reading stdin fails → FAIL CLOSED: the request was never seen, so it is blocked, loudly.
+ *   - Unparseable stdin → fail open, but LOUDLY (stderr). (The old bash version's one fail-open
+ *     was a missing jq; under bun the equivalent is an unparseable hook input.) Empty stdin →
+ *     allow, silently.
  * Requires: bun.
  */
 import { readFileSync } from 'fs';
@@ -78,7 +79,7 @@ const BLOCK_MSG: Record<RuleId, string> = {
   'mcp-input-unscannable': 'egress blocked (leak-guard): query was rejected as an unscannable MCP input (mcp-input-unscannable).',
 };
 const NOTICE_MSG: Record<string, string> = {
-  'scanner-unavailable': 'warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).',
+  'scanner-unavailable': 'warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).',
   'org-stale': 'warn (leak-guard): aka-claude-tools.config changed since install but its org-egress patterns were not recompiled — the org-marker tier is using STALE patterns. Re-run ./install.sh to recompile. (Web egress is still scanned with the last-compiled patterns.)',
   'org-pattern-invalid': 'warn (leak-guard): the compiled org-marker pattern isn\'t a valid regex — org-marker tier skipped (not silently allowed). Re-run ./install.sh.',
 };
@@ -166,8 +167,11 @@ function coreUnavailable(say: Say): never {
 async function main(read: () => string, say: Say): Promise<never> {
   let input: HookInput;
   let raw: string;
+  try { raw = read(); } catch {
+    say('egress blocked (leak-guard): the guard could not read its input, so this request was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without leak-guard.');
+    exit(2);
+  }
   try {
-    raw = read();
     input = raw.trim() ? JSON.parse(raw) : (null as unknown as HookInput);
   } catch {
     // Fail open, but loudly. (The bash version's only fail-open was a missing jq; under
@@ -277,7 +281,7 @@ async function main(read: () => string, say: Say): Promise<never> {
 class Exit { constructor(readonly code: 0 | 2) {} }
 function exit(code: 0 | 2): never { throw new Exit(code); }
 
-/** Evaluates one PreToolUse hook input, read by `read` (a throw from it is an unparseable input).
+/** Evaluates one PreToolUse hook input, read by `read` (a throw from it blocks).
  * Returns the exit code (0 allow, 2 block) and the stderr and stdout text the hook would print.
  * An UNEXPECTED throw degrades the documented way — loud on stderr, allow (exit 0). Never throws. */
 export async function run(read: () => string): Promise<{ code: 0 | 2; stderr: string; stdout: string }> {
@@ -294,7 +298,8 @@ export async function run(read: () => string): Promise<{ code: 0 | 2; stderr: st
 // Only runs when executed directly, so importing for a test or the guard server never reads
 // stdin or exits.
 if (import.meta.main) {
-  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  const r = await run(() => readFileSync(0, 'utf-8'));
   // console.error rather than process.stderr.write: bun flushes it before process.exit.
   if (r.stderr) console.error(r.stderr.slice(0, -1));
   process.exit(r.code);

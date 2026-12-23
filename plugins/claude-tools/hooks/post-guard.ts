@@ -39,9 +39,12 @@
  * unparseable stdin (or a body that isn't a usable JSON object), guard-core missing or
  * incompatible, or an unexpected error escaping the top level — it prints exactly ONE
  * stderr line saying so and passes the original tool output through unchanged; stdout stays
- * empty and it still exits 0. A failure in one sub-feature (ai-tc detection, the redaction
- * pass, the injection scan, or the audit log) degrades that feature alone and stays silent,
- * rather than disabling the other passes too.
+ * empty and it still exits 0. When reading stdin itself fails, that notice goes out as a
+ * `systemMessage` on stdout instead, so the user sees it. A failure in one sub-feature (ai-tc detection, the redaction
+ * pass, the injection scan, or the audit log) degrades that feature alone rather than
+ * disabling the other passes too. A failed redaction pass or injection scan prints one fixed
+ * stderr line, which shows in a raw hook transcript and not in the session; a failed ai-tc
+ * detection or audit log stays silent.
  * Requires: bun.
  */
 import { readFileSync } from 'fs';
@@ -55,11 +58,15 @@ type RedactValueResult = ReturnType<Core['redactValue']>;
 type Say = (line: string) => void;
 
 const P = 'post-guard: ';
-// Printed exactly once, on the three failures that disable the WHOLE hook (see the file
-// doc's fail-state contract) — never on a sub-feature failure, which stays silent instead.
+// Printed exactly once, on three of the failures that disable the WHOLE hook (see the file
+// doc's fail-state contract).
 const STDIN_FAIL_MSG = P + 'disabled — could not parse the hook input; original tool output passed through unchanged.';
 const CORE_FAIL_MSG = P + 'disabled — the guard-core library is missing or incompatible; original tool output passed through unchanged.';
 const UNEXPECTED_FAIL_MSG = P + 'disabled — unexpected internal error; original tool output passed through unchanged.';
+// Printed when one scan fails and the rest of the hook carries on. Fixed text: the caught
+// error is never printed, because its message can carry part of the scanned output.
+const REDACT_FAIL_MSG = P + 'redaction failed — this output was not fully checked for secrets.';
+const INJECTION_FAIL_MSG = P + 'injection scan failed — this output was not fully checked for injection markers.';
 
 // Tools this hook redacts output for. mcp__* is matched by prefix, not listed here.
 const REDACT_TOOLS = new Set(['Read', 'WebFetch', 'WebSearch']);
@@ -249,9 +256,14 @@ function isPluginInstall(): boolean {
 }
 
 async function main(read: () => string, say: Say, print: Say): Promise<void> {
+  let raw: string;
+  try { raw = read(); } catch {
+    print(JSON.stringify({ systemMessage: 'post-guard: the guard could not read its input, so this tool result was not checked. If this keeps happening, turn the guard off: disable the plugin in /plugin, or re-run the installer without post-guard.' }));
+    return;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(read());
+    parsed = JSON.parse(raw);
   } catch {
     say(STDIN_FAIL_MSG);
     return;
@@ -264,7 +276,7 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   // Not this hook's surface (a matcher misconfiguration, or a tool with no interesting
   // output field) — silent, exactly like every other silent path here. This is a
-  // configuration mismatch, not one of the three failures the file doc's contract covers.
+  // configuration mismatch, not one of the failures the file doc's contract covers.
   if (!isRedactTool(tool) && !isInjectionTool(tool)) return;
 
   let core: Core;
@@ -294,7 +306,7 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
   const profileRoot = profileRoots()[0] ?? null;
   const auditEnabled = auditLog && !isPluginInstall();
   // Loaded lazily and best-effort: a broken audit.ts must never affect this hook's own
-  // always-silent-on-failure, never-blocks contract.
+  // never-blocks contract.
   let appendAudit: ((event: Parameters<typeof import('./lib/audit.ts').appendAudit>[0], opts: Parameters<typeof import('./lib/audit.ts').appendAudit>[1]) => void) | null = null;
   try {
     ({ appendAudit } = await import('./lib/audit.ts'));
@@ -346,7 +358,7 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
         say(P + msg);
         systemMessageLines.push(P + msg);
       }
-    } catch { /* a redaction failure must never surface anything beyond silence */ }
+    } catch { say(REDACT_FAIL_MSG); }
   }
 
   if (isInjectionTool(tool)) {
@@ -369,7 +381,7 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
           }
         }
       }
-    } catch { /* an injection-scan failure must never surface anything beyond silence */ }
+    } catch { say(INJECTION_FAIL_MSG); }
   }
 
   // One JSON object, emitted once, carrying whatever combination of the three notice
@@ -410,7 +422,8 @@ export async function run(read: () => string): Promise<{ code: 0; stderr: string
 }
 
 if (import.meta.main) {
-  const r = await run(() => readFileSync('/dev/stdin', 'utf-8'));
+  // Descriptor 0, never the /dev/stdin path: Claude Code's stdin is a socket, which Linux cannot open by path.
+  const r = await run(() => readFileSync(0, 'utf-8'));
   // console.* rather than process.*.write: bun flushes them before process.exit, even to a pipe.
   if (r.stdout) console.log(r.stdout.slice(0, -1));
   if (r.stderr) console.error(r.stderr.slice(0, -1));

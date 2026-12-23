@@ -18,6 +18,77 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
   before, so the guards fail the same way they always did. Set `CT_GUARD_SERVER=0` to turn it off. Installer-registered
   hooks are unchanged.
 
+## [0.6.0] The guards run trufflehog less often
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
+### Added
+- **`aka-claude-tools keywords refresh [profile folder]`** (`./install.sh --keywords-refresh`) builds the keyword list for
+  the installed trufflehog version, places it in the profile's `hooks/lib` and records it in the integrity manifest. A
+  list the manifest does not vouch for is removed first. Re-running the installer removes the list.
+
+### Changed
+- **The guards no longer run trufflehog on every outbound command and web query they scan.** One of at most 8,000 bytes
+  that holds none of trufflehog's keywords, and nothing trufflehog would decode first, is not handed to it. A few very
+  common keywords, such as `github` or `https://`, count only together with a value in the shape of a matching secret.
+  The kit's own secret patterns still check every text the guards scan. This applies to the kit and the plugin when a
+  keyword list matches the installed trufflehog: both ship the one for 3.100.1. With any other version trufflehog gets
+  every outbound command and web query the guards scan, as before, and a guard says so on stderr once a day. The guards
+  count those scans in `~/.cache/guard-core/prefilter-off.json`.
+- **A project settings file that cannot be read counts as turning ai-tc off,** also one over 8 MB, so the guards keep
+  scanning for secrets there. It was ignored before.
+
+### Fixed
+- **A guard no longer waits without end for a trufflehog that does not answer.** The scan gets 15 seconds, and the version
+  check before it 5. If trufflehog had found a secret by then, the command or web query is blocked. If not, a guard warns
+  and the other checks decide.
+- **A guard warns when trufflehog stops with an error.** The text counted as clean before, without a word.
+
+## [0.5.8] Fixes for the installer, the status line and prompt-guard
+
+### Fixed
+- **prompt-guard warns about encoded shell commands with ai-tc enabled too.** It skipped that check there, and ai-tc has
+  no such warning. Secrets in a prompt are still left to ai-tc.
+- **The status line no longer waits for a git that does not answer.** git gets 5 seconds in all. When `git status` runs
+  out of time or prints too much, the count of changed files shows as `*?`.
+- **The installer fixes hook commands from before 0.5.7 in a profile folder with an apostrophe in its name too.** It now
+  leaves a command with a part like `./x` or `--env-file=.env` alone, which starting from `/` would break, and names it.
+- **An install with `CT_ADDITIONS` no longer fails now and then with "unknown addition id"** for an id that exists.
+
+## [0.5.7] Hooks start from the root folder
+
+### Security
+- **The full kit's hooks and status line no longer start in the session's folder.** Files in the repo you work in could
+  change how a guard runs. Now they start from `/`. Who has to do something:
+  - Profiles made with the installer (npm, Homebrew or a clone), up to 0.5.6: **run the installer again for each
+    profile**. Updating the package alone does not change a profile. The installer adds the
+    fixed commands. One that you changed yourself may stay as it is; the installer names those it finds. Remove such a
+    command, or start it from `/` as ours do.
+  - The plugin from 0.4.1 to 0.5.4: update it. This one is fixed since 0.5.5.
+- `--audit` names hook commands that still start in the session's folder.
+- **A settings file in a project can no longer keep a guard waiting.** With ai-tc enabled too, a guard could run out of time
+  on such a file and give no verdict. This affects the plugin and the full kit, 0.5.0 to 0.5.6: update the plugin, or run
+  the installer again for each profile.
+
+### Changed
+- The installer and the README say that ai-tc only warns about secrets until you choose block or redact in its setup.
+
+### Fixed
+- **post-guard leaves a trace when one of its scans fails.** If the redaction pass or the injection scan throws, the output
+  still passes through and the other scan still runs, and post-guard now prints one fixed line to stderr. The line is
+  in the hook transcript; the session does not show it.
+
+## [0.5.6] The guards now work on Linux
+
+### Security
+- **The guards now work on Linux.** From 0.1.1 through 0.5.5 the kit's bun hooks opened their input as `/dev/stdin`. Claude
+  Code passes it on a socket, which Linux cannot open by path, so command-guard, leak-guard, post-guard and
+  prompt-guard checked nothing there, mcp-guard blocked every MCP call, and rtk-safe and the status line got no input.
+  All of them now read file descriptor 0. macOS was not affected.
+- **When reading its input fails, a guard no longer stays silent.** command-guard, leak-guard and mcp-guard block the call
+  and say why and how to turn the guard off; post-guard and prompt-guard, which never block, show a notice.
+
 ## [0.5.5] command-guard resilience and profile-root hardening
 
 ### Security
@@ -444,7 +515,11 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/claude-tools/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
+[0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/akasecurity/claude-tools/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/akasecurity/claude-tools/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/akasecurity/claude-tools/compare/v0.5.2...v0.5.3
