@@ -1815,8 +1815,9 @@ function findBinary(name, pathVar) {
   }
   return null;
 }
+var VERSION_TIMEOUT_MS = 5000;
 var memo;
-function installedTrufflehogVersion(pathVar = process.env.PATH) {
+function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS) {
   const path = findBinary("trufflehog", pathVar);
   if (!path)
     return null;
@@ -1832,12 +1833,12 @@ function installedTrufflehogVersion(pathVar = process.env.PATH) {
   const file = join2(process.env.TMPDIR || "/tmp", `aka-trufflehog-version-${process.getuid?.() ?? 0}.json`);
   try {
     const c = JSON.parse(readOwnFile(file, 64 * 1024));
-    if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && typeof c.version === "string") {
+    if (c.path === path && c.mtimeMs === st.mtimeMs && c.size === st.size && /^\d+\.\d+\.\d+$/.test(c.version)) {
       memo = { key, version: c.version };
       return c.version;
     }
   } catch {}
-  const r = spawnSync2(path, ["--version", "--no-update"], { encoding: "utf-8" });
+  const r = spawnSync2(path, ["--version", "--no-update"], { encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
   const out = r.status === 0 ? `${r.stdout ?? ""}${r.stderr ?? ""}` : "";
   const version = /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? null;
   memo = { key, version };
@@ -1946,11 +1947,28 @@ function listFromDump(byDetector) {
   const refinedOwners = Object.fromEntries(Object.keys(REFINED_KEYWORDS).sort().map((k) => [k, [...new Set(Object.hasOwn(owners, k) ? owners[k] : [])].sort()]));
   return { keywords, refinedOwners };
 }
+var FEATURE_IMPORT = '"github.com/trufflesecurity/trufflehog/v3/pkg/feature"';
+var FLAG_USE = /^return !feature\.([A-Z]\w*)\.Load\(\)$/;
+function detectorFlags(defaults) {
+  const flags = new Set;
+  for (const line of defaults.split(`
+`).map((l) => l.trim())) {
+    if (line.startsWith("//") || !/\bfeature\.|pkg\/feature"/.test(line))
+      continue;
+    if (line.replace(/^import /, "") === FEATURE_IMPORT)
+      continue;
+    const flag = FLAG_USE.exec(line)?.[1];
+    if (!flag)
+      throw new Error(`defaults.go uses a feature flag in a form this command does not know: ${line.slice(0, 200)}`);
+    flags.add(flag);
+  }
+  return [...flags];
+}
 function keywordDumpSource(tree) {
   const defaults = readFileSync(join4(tree, "pkg", "engine", "defaults", "defaults.go"), "utf8");
-  const flags = [...new Set([...defaults.matchAll(/\bfeature\.([A-Z]\w*)/g)].map((m) => m[1]))];
+  const flags = detectorFlags(defaults);
   return main_go_default.replace(`	//IMPORT
-`, flags.length ? `	"github.com/trufflesecurity/trufflehog/v3/pkg/feature"
+`, flags.length ? `	${FEATURE_IMPORT}
 ` : "").replace(`	//FLAGS
 `, flags.map((f) => `	feature.${f}.Store(true)
 `).join(""));

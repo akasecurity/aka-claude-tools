@@ -78,7 +78,7 @@ const BLOCK_MSG: Record<RuleId, string> = {
   'mcp-input-unscannable': 'egress blocked (leak-guard): query was rejected as an unscannable MCP input (mcp-input-unscannable).',
 };
 const NOTICE_MSG: Record<string, string> = {
-  'scanner-unavailable': 'warn (leak-guard): trufflehog not installed — secret detection degraded to regex tiers (org markers + shared key shapes).',
+  'scanner-unavailable': 'warn (leak-guard): trufflehog is not installed or could not finish the scan — secret detection degraded to regex tiers (org markers + shared key shapes).',
   'org-stale': 'warn (leak-guard): aka-claude-tools.config changed since install but its org-egress patterns were not recompiled — the org-marker tier is using STALE patterns. Re-run ./install.sh to recompile. (Web egress is still scanned with the last-compiled patterns.)',
   'org-pattern-invalid': 'warn (leak-guard): the compiled org-marker pattern isn\'t a valid regex — org-marker tier skipped (not silently allowed). Re-run ./install.sh.',
 };
