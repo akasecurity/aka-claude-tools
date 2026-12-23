@@ -8,6 +8,10 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Fixed
+- **prompt-guard warns about encoded shell commands with ai-tc enabled too.** It skipped that check there, and ai-tc has
+  no such warning. Secrets in a prompt are still left to ai-tc.
+
 ## [0.5.7] Hooks start from the root folder
 
 ### Security

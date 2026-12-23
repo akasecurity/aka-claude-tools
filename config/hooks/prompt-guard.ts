@@ -14,10 +14,8 @@
  * scan for prompt-injection phrasing ("ignore previous instructions", …), a credential
  * value paired with a send/post/upload verb (using the shared lib/secret-patterns.json
  * corpus, the same one the egress guards read), and a base64/hex blob that decodes to a
- * shell command. Skipped where ai-tc is present and enabled for this profile: ai-tc
- * covers prompt content detection there, so this hook narrows to the injection-marker
- * check alone (scanPrompt's `injectionOnly`), the one class ai-tc doesn't already cover
- * for this event.
+ * shell command. Where ai-tc is present and enabled for this profile, secrets are left to
+ * it: the credential check is skipped, the other two still run.
  *
  * Output channel: a UserPromptSubmit hook's plain stdout is fed to Claude, not shown to
  * the user, and its plain stderr on exit 0 is not part of the documented contract either
@@ -129,13 +127,13 @@ async function main(): Promise<void> {
   } catch { aitcPresent = false; }
 
   // Missing/corrupt patterns quietly disables the credential-pairing tier (scanPrompt's
-  // `pats &&` guard) without disabling the injection-marker or encoded-shell checks —
-  // deliberately narrower than `injectionOnly`, which also skips encoded-shell.
+  // `pats &&` guard) without disabling the injection-marker or encoded-shell checks.
+  // With ai-tc present the same tier is off, because secrets are left to ai-tc.
   const patterns = core.parsePatterns(loadPatternsRaw());
 
   let notices: unknown;
   try {
-    notices = core.scanPrompt(prompt, { injectionOnly: aitcPresent, patterns });
+    notices = core.scanPrompt(prompt, { patterns: aitcPresent ? null : patterns });
     if (!Array.isArray(notices)) return;
   } catch {
     return;
