@@ -3291,17 +3291,88 @@ function mergeSpans(text, raw) {
   }
   return { merged, allLabels };
 }
-function redactText(text, patterns = DEFAULT_PATTERNS) {
+function textOf(input, depth = 0) {
+  if (typeof input === "string")
+    return input;
+  if (!input || typeof input !== "object" || depth > 8)
+    return "";
+  return Object.values(input).map((v) => textOf(v, depth + 1)).join(`
+`);
+}
+function secretSpans(text, patterns) {
+  const raw = collectRawMatches(text, patterns);
+  const plain = { ...mergeSpans(text, raw), found: raw.map((m) => text.slice(m.start, m.end)) };
+  if (!text.includes("\\_"))
+    return plain;
+  const at = [];
+  let bare = "", from = 0;
+  const keep = (to) => {
+    for (let k = from;k < to; k++)
+      at.push(k);
+    bare += text.slice(from, to);
+  };
+  for (const m of text.matchAll(/(?<!\\)\\+(?=_)/g)) {
+    keep(m.index);
+    from = m.index + m[0].length;
+  }
+  keep(text.length);
+  const more = collectRawMatches(bare, patterns);
+  const { merged, allLabels } = mergeSpans(bare, more);
+  const all = [...plain.merged, ...merged.map((m) => ({ ...m, start: at[m.start], end: at[m.end - 1] + 1, earliestStart: at[m.earliestStart] }))].sort((a, b) => a.start - b.start);
+  const joined = [];
+  for (const span of all) {
+    const last = joined[joined.length - 1];
+    if (last && span.start <= last.end)
+      last.end = Math.max(last.end, span.end);
+    else
+      joined.push({ ...span });
+  }
+  return { merged: joined, allLabels: new Set([...plain.allLabels, ...allLabels]), found: [...plain.found, ...more.map((m) => bare.slice(m.start, m.end))] };
+}
+var MARKER_WRITE = "the text for the file holds a [REDACTED:\u2026] marker. It stands for a secret that was hidden from you, so writing it would replace the real value. Change only the lines you need, and leave the line with the marker as it is in the file.";
+function evaluateFileWrite(input) {
+  let added = 0, replaced = 0;
+  const count = (s) => s.match(MARKER)?.length ?? 0;
+  const walk = (v, key, depth) => {
+    if (typeof v === "string") {
+      if (!v.includes("[REDACTED:"))
+        return;
+      if (/^\*\*\* Begin Patch/m.test(v))
+        for (const line of v.split(`
+`)) {
+          if (line[0] === "+")
+            added += count(line);
+          else
+            replaced += count(line);
+        }
+      else if (/^(?:old|target|search|find)/i.test(key))
+        replaced += count(v);
+      else
+        added += count(v);
+    } else if (v && typeof v === "object" && depth < 8)
+      for (const [k, item] of Object.entries(v))
+        walk(item, Array.isArray(v) ? key : k, depth + 1);
+  };
+  walk(input, "", 0);
+  if (added <= replaced)
+    return { kind: "allow", notices: [] };
+  return { kind: "block", rule: "marker-write", notices: [], reason: MARKER_WRITE };
+}
+var NOTE = ". Removed from this result on this computer before it was sent to you; the marker itself is no reason to rotate anything. Go on with your task.";
+var MARKER = new RegExp(`\\[REDACTED:(?:${[...new Set((DEFAULT_PATTERNS?.creds ?? []).map(([, label]) => label))].map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?:\\]|\\. Removed)`, "g");
+function redactText(text, patterns = DEFAULT_PATTERNS, options = {}) {
   if (!patterns)
     return { text, count: 0, labels: [] };
-  const raw = collectRawMatches(text, patterns);
-  if (raw.length === 0)
+  const { merged, allLabels, found } = secretSpans(text, patterns);
+  if (merged.length === 0)
     return { text, count: 0, labels: [] };
-  const { merged, allLabels } = mergeSpans(text, raw);
+  const { input, note = false } = options;
+  const written = note ? textOf(input) : "";
+  const told = note && !(written && found.some((value) => written.includes(value)));
   const parts = [];
   let cursor = 0;
   for (const span of merged) {
-    parts.push(text.slice(cursor, span.start), `[REDACTED:${span.label}]`);
+    parts.push(text.slice(cursor, span.start), `[REDACTED:${span.label}${told && !parts.length ? NOTE : ""}]`);
     cursor = span.end;
   }
   parts.push(text.slice(cursor));
@@ -3317,17 +3388,21 @@ function redactValue(value, patterns = DEFAULT_PATTERNS, limits = {}) {
   const labels = new Set;
   let chars = 0;
   let aborted = false;
+  const input = limits.note ? textOf(limits.input) : "";
+  let noted = false;
   let sawNonPlain = false;
   const onPath = new WeakSet;
   const done = new WeakMap;
-  function redactString(s) {
+  function redactString(s, note = !!limits.note && !noted) {
     chars += s.length;
     if (chars > maxChars) {
       aborted = true;
       return { value: s, changed: false };
     }
-    const r = redactText(s, patterns);
+    const r = redactText(s, patterns, { input, note });
     if (r.count > 0) {
+      if (r.text.includes(NOTE))
+        noted = true;
       count += r.count;
       for (const l of r.labels)
         labels.add(l);
@@ -3381,7 +3456,7 @@ function redactValue(value, patterns = DEFAULT_PATTERNS, limits = {}) {
     let changed = false;
     const out = Object.create(null);
     for (const [k, val] of Object.entries(obj)) {
-      const kr = redactString(k);
+      const kr = redactString(k, false);
       if (aborted) {
         onPath.delete(obj);
         return { value: v, changed: false };
@@ -3410,6 +3485,8 @@ function redactValue(value, patterns = DEFAULT_PATTERNS, limits = {}) {
   const top = walk(value, 0);
   if (aborted)
     return { value, count: 0, labels: [], truncatedScan: true };
+  if (noted && sawNonPlain)
+    return redactValue(value, patterns, { ...limits, note: false });
   return { value: top.value, count, labels: [...labels], truncatedScan: sawNonPlain };
 }
 function injectionMarkers(text) {
@@ -3425,6 +3502,7 @@ var FALLBACK_OUTBOUND = /\b(curl|wget|nc|ncat|socat|fetch)\b/i;
 var OTHER_FETCH = /\bgit(?:[ \t]+(?:-[Cc][ \t]+[^\s;&|()`<>]+|-[^\s;&|()`<>]+)){0,8}[ \t]+fetch\b|(?<=\s--)fetch\b/g;
 var GIT_LOGIN = /:\/\/[^\s\/]{1,1000}@|extraheader/i;
 var REASONS = {
+  "marker-write": MARKER_WRITE,
   "pipe-to-shell": "piping output into a shell interpreter (curl \u2026 | bash). Download, inspect, then run.",
   "startup-write": "writing to a shell startup file (~/.zshrc, ~/.bashrc, \u2026) is a persistence vector. If intentional, run it in your own shell.",
   "search-exec": "ripgrep's --pre / --hostname-bin run an arbitrary binary, and RIPGREP_CONFIG_PATH injects flags from a file. Search without them, or run it in your own shell.",
@@ -3528,11 +3606,12 @@ function evaluateWebQuery(text, ctx = {}) {
   return { kind: "allow", notices };
 }
 // src/git/keep.ts
-import { spawnSync as spawnSync3 } from "child_process";
+import { spawn, spawnSync as spawnSync3 } from "child_process";
 import { createHash } from "crypto";
-import { copyFileSync, existsSync, lstatSync, readdirSync, rmSync, statSync as statSync2, utimesSync } from "fs";
+import { existsSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync, readdirSync, renameSync as renameSync3, rmSync, writeFileSync as writeFileSync3 } from "fs";
 import { homedir as homedir2 } from "os";
-import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+import { basename, dirname, isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+var STORE = "aka-saved";
 var BEFORE_COMMAND = new Set(["{", "then", "do", "else", "if", "elif", "while", "until", "!", "time", "command", "env", "sudo", "nohup", "rtk"]);
 var GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
 function throwsAway(sub, all) {
@@ -3601,11 +3680,12 @@ function discardsWork(command, cwd) {
     }
     if (name !== "git" && !name?.endsWith("/git"))
       return;
+    const own = words.some((w) => w.startsWith("--git-dir=") && basename(w) === STORE);
     let dir = here;
     for (i++;words[i]?.startsWith("-"); i++) {
       if (words[i] === "-C")
         dir = path(words[i + 1] ?? "$");
-      if (/^--(?:git-dir|work-tree)/.test(words[i]))
+      if (!own && /^--(?:git-dir|work-tree)/.test(words[i]))
         dir = null;
       if (GIT_VALUE_OPTIONS.has(words[i]))
         i++;
@@ -3613,6 +3693,8 @@ function discardsWork(command, cwd) {
     const loss = throwsAway(words[i] ?? "", words.slice(i + 1));
     if (loss)
       found.push({ dir, ...loss });
+    if (loss && own)
+      found.push({ dir, ...loss, untracked: true });
   };
   let words = [];
   let target = false;
@@ -3639,24 +3721,26 @@ function discardsWork(command, cwd) {
   return found;
 }
 var QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0"];
-var REFS = "refs/aka/saved";
-var NOTES = "refs/aka/told";
+var REFS = "refs/saved";
+var NOTES = "refs/told";
 var shellWord = (s) => /^[\w./@%+:-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 var mark = (command, cwd) => createHash("sha256").update(`${cwd}\x00${command}`).digest("hex").slice(0, 16);
 var notKept = (where, why) => ({ level: "warn", code: "work-not-kept", message: `This command can throw away unsaved work in ${where}. No copy could be kept: ${why}.` });
 var stamp = (time) => new Date(time).toISOString().replace(/\D/g, "").slice(0, 17);
+var NO_REPO = Object.fromEntries(["DIR", "WORK_TREE", "INDEX_FILE", "COMMON_DIR", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "NAMESPACE"].map((n) => [`GIT_${n}`, undefined]));
+var NO_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: undefined, GIT_CONFIG_PARAMETERS: undefined };
 var TOO_LONG = "it took too long";
 function gitWithin(timeoutMs) {
   const until = Date.now() + timeoutMs;
-  return (cwd, args, { index, input } = {}) => {
+  return (cwd, args, { store, index, input } = {}) => {
     const left = until - Date.now();
-    const r = left <= 0 ? null : spawnSync3("git", [...QUIET, ...args], {
+    const r = left <= 0 ? null : spawnSync3("git", [...QUIET, ...store ? [`--git-dir=${store}`, "--work-tree=."] : [], ...args], {
       cwd,
       encoding: "utf-8",
       maxBuffer: 64 * 1024 * 1024,
       timeout: left,
       input: input ?? "",
-      env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...index ? { GIT_INDEX_FILE: index } : {} }
+      env: { ...process.env, ...NO_REPO, ...store === undefined ? {} : NO_CONFIG, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...index ? { GIT_INDEX_FILE: index } : {} }
     });
     if (!r || r.error?.code === "ETIMEDOUT")
       throw new Error(TOO_LONG);
@@ -3669,13 +3753,32 @@ var list = (files) => {
   const names = files.slice(0, 5).map((f) => f.replace(/[\0-\x1f\x7f]/g, "?").slice(0, 120)).join(", ");
   return files.length > 5 ? `${names} and ${files.length - 5} more` : names;
 };
-function keptNotice(top, ref, files, extra = "") {
-  const at = `git -C ${shellWord(top)}`;
+function keptNotice(top, store, copy, files, extra = "") {
+  const git = `git -C ${shellWord(top)} --git-dir=${shellWord(store)}`;
   return {
     level: "info",
     code: "work-kept",
-    message: `This command can throw away unsaved work in ${top}: ${list(files)}. A copy was kept first.${extra} ` + `To get a file back: \`${at} restore --source=${ref} --worktree -- <file>\`. To compare it with the folder: \`${at} diff --stat ${ref}\`.`
+    message: `This command can throw away unsaved work in ${top}: ${list(files)}. A copy was kept first.${extra} ` + `To get a file back: \`${git} --work-tree=. restore --source=${copy} --worktree -- <file>\`. To look at it first: \`${git} show ${copy}:<file>\`.`
   };
+}
+function storeOf(git, dir) {
+  return join3(resolve2(dir, git(dir, ["rev-parse", "--git-common-dir"]).replace(/\n$/, "")), STORE);
+}
+function makeStore(git, store) {
+  if (existsSync(join3(store, "HEAD")))
+    return;
+  const made = mkdtempSync(`${store}-`);
+  try {
+    git(made, ["init", "-q", "--bare", "--template=", "."], { store: "" });
+    mkdirSync2(join3(made, "info"), { recursive: true });
+    writeFileSync3(join3(made, "info", "attributes"), `* -text !eol -filter -ident !working-tree-encoding
+`);
+    renameSync3(made, store);
+  } catch (e) {
+    rmSync(made, { recursive: true, force: true });
+    if (!existsSync(join3(store, "HEAD")))
+      throw e;
+  }
 }
 function atRisk(git, dir, losses) {
   const files = new Set;
@@ -3696,10 +3799,10 @@ function atRisk(git, dir, losses) {
   return { files: [...files], unseen };
 }
 function keep(git, dir, losses, opts) {
-  let top, gitDir, files, unseen;
+  let top, store, files, unseen;
   try {
-    [top, gitDir] = git(dir, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]).trimEnd().split(`
-`);
+    top = git(dir, ["rev-parse", "--show-toplevel"]).replace(/\n$/, "");
+    store = storeOf(git, dir);
     ({ files, unseen } = atRisk(git, dir, losses));
   } catch (e) {
     return e.message === TOO_LONG ? notKept(dir, TOO_LONG) : null;
@@ -3707,9 +3810,13 @@ function keep(git, dir, losses, opts) {
   let index = "";
   try {
     let bytes = 0;
+    const folders = new Set;
     files = files.filter((f) => {
       try {
-        bytes += lstatSync(join3(top, f)).size;
+        const s = lstatSync(join3(top, f));
+        bytes += s.size;
+        if (s.isDirectory())
+          folders.add(f);
         return true;
       } catch {
         return false;
@@ -3721,21 +3828,14 @@ function keep(git, dir, losses, opts) {
       throw new Error(`${files.length} files are too many`);
     if (bytes > (opts.maxBytes ?? 200000000))
       throw new Error("the files are too large");
-    for (const f of readdirSync(gitDir))
-      if (Number(/^aka-index-\d+-(\d+)$/.exec(f)?.[1] ?? Infinity) < Date.now() - 3600000)
-        rmSync(join3(gitDir, f), { force: true });
-    index = join3(gitDir, `aka-index-${process.pid}-${Date.now()}`);
-    if (existsSync(join3(gitDir, "index"))) {
-      copyFileSync(join3(gitDir, "index"), index);
-      const { atimeMs, mtimeMs } = statSync2(join3(gitDir, "index"));
-      utimesSync(index, Math.floor(atimeMs / 1000), Math.floor(mtimeMs / 1000) - 1);
-    }
+    makeStore(git, store);
+    index = join3(store, `index-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     const missed = new Set(files.filter((f) => f.endsWith("/")));
-    const add = (some) => {
+    const add = (some, how) => {
       if (!some.length)
         return;
       try {
-        git(top, ["--literal-pathspecs", "add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { index, input: some.join("\x00") });
+        git(top, how, { store, index, input: some.join("\x00") });
       } catch (e) {
         if (e.message === TOO_LONG)
           throw e;
@@ -3744,40 +3844,66 @@ function keep(git, dir, losses, opts) {
           return;
         }
         const half = some.length >> 1;
-        add(some.slice(0, half));
-        add(some.slice(half));
+        add(some.slice(0, half), how);
+        add(some.slice(half), how);
       }
     };
-    const conflicts = [...new Set(git(top, ["ls-files", "-u", "-z"], { index }).split("\x00").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
-    if (conflicts.length)
-      git(top, ["update-index", "-z", "--force-remove", "--stdin"], { index, input: conflicts.join("\x00") });
-    add([...new Set([...files, ...conflicts.filter((f) => existsSync(join3(top, f)))])].filter((f) => !missed.has(f)));
-    const lost = files.filter((f) => missed.has(f));
+    const wanted = files.filter((f) => !missed.has(f));
+    add(wanted.filter((f) => !folders.has(f)), ["update-index", "--add", "-z", "--stdin"]);
+    add(wanted.filter((f) => folders.has(f)), ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+    const entries = git(top, ["ls-files", "-s", "-z"], { store, index }).split("\x00").filter(Boolean).map((e) => ({ repo: e.startsWith("160000 "), name: e.slice(e.indexOf("\t") + 1) }));
+    const taken = entries.filter((e) => !e.repo).map((e) => e.name), names = new Set(taken);
+    for (const f of wanted)
+      if (folders.has(f) ? !taken.some((name) => name.startsWith(`${f}/`)) : !names.has(f))
+        missed.add(f);
+    const lost = [...files.filter((f) => missed.has(f)), ...entries.filter((e) => e.repo && !missed.has(e.name)).map((e) => `${e.name}/`)];
     files = files.filter((f) => !missed.has(f));
     if (!files.length)
       throw new Error(`git cannot take ${list(lost)}`);
-    const tree = git(top, ["write-tree"], { index }).trim();
+    const tree = git(top, ["write-tree"], { store, index }).trim();
     const ref = `${REFS}/${stamp(Date.now())}-${tree.slice(0, 4)}`;
-    git(top, ["update-ref", ref, tree]);
-    try {
-      prune(git, top, opts);
-    } catch {}
-    return keptNotice(top, ref, files, `${lost.length ? ` Not copied: ${list(lost)}.` : ""}${unseen ? " For a part of it git status failed, and that part is not in the copy." : ""}${losses.some((l) => l.ignored) ? " Files that git ignores, such as .env, are deleted too and are not in the copy." : ""}`);
+    git(top, ["update-ref", ref, tree], { store });
+    return keptNotice(top, store, ref.slice("refs/".length), files, `${lost.length ? ` Not copied: ${list(lost)}.` : ""}${unseen ? " For a part of it git status failed, and that part is not in the copy." : ""}${losses.some((l) => l.ignored) || folders.size ? " Files that git ignores, such as .env, are deleted too and are not in the copy." : ""}`);
   } catch (e) {
     return notKept(top, e.message);
   } finally {
     if (index)
-      rmSync(index, { force: true });
+      try {
+        for (const f of [index, `${index}.lock`])
+          rmSync(f, { force: true });
+        tidy(gitWithin(500), top, store, opts);
+      } catch {}
   }
 }
-function prune(git, top, { copies = 50, minAgeMs = 7 * 86400000 }) {
-  const refs = git(top, ["for-each-ref", "--sort=-refname", "--format=%(refname)", REFS]).split(`
+function tidy(git, top, store, { copies = 50, minAgeMs = 7 * 86400000 }) {
+  const age = (path) => {
+    try {
+      return Date.now() - lstatSync(path).mtimeMs;
+    } catch {
+      return Infinity;
+    }
+  };
+  const last = join3(store, "tidied");
+  const daily = age(last) > 86400000;
+  if (daily) {
+    writeFileSync3(last, "");
+    const old = (folder, name) => {
+      for (const f of readdirSync(folder))
+        if (name.test(f) && age(join3(folder, f)) > 3600000)
+          rmSync(join3(folder, f), { recursive: true, force: true });
+    };
+    old(store, /^index-|\.lock$/);
+    old(dirname(store), new RegExp(`^${STORE}-`));
+  }
+  const refs = git(top, ["for-each-ref", "--sort=-refname", "--format=%(refname)", REFS], { store }).split(`
 `).filter(Boolean);
-  const old = `${REFS}/${stamp(Date.now() - minAgeMs)}`;
-  const gone = refs.filter((ref, i) => i >= copies * 10 || i >= copies && ref < old);
+  const before = `${REFS}/${stamp(Date.now() - minAgeMs)}`;
+  const gone = refs.filter((ref, i) => i >= copies * 10 || i >= copies && ref < before);
   if (gone.length)
-    git(top, ["update-ref", "--stdin"], { input: gone.map((ref) => `delete ${ref}
+    git(top, ["update-ref", "--stdin"], { store, input: gone.map((ref) => `delete ${ref}
 `).join("") });
+  if (daily)
+    spawn("git", [...QUIET, `--git-dir=${store}`, "prune", "--expire=1.hour.ago"], { cwd: store, detached: true, stdio: "ignore", env: { ...process.env, ...NO_REPO, ...NO_CONFIG } }).on("error", () => {}).unref();
 }
 function losing(command, cwd) {
   const dirs = new Map;
@@ -3797,8 +3923,10 @@ function keepUnsavedWork(command, cwd, opts = {}) {
     if (opts.tellLater)
       try {
         const note = gitWithin(1000);
-        const blob = note(dir, ["hash-object", "-w", "--stdin"], { input: JSON.stringify(notice) }).trim();
-        note(dir, ["update-ref", `${NOTES}/${stamp(Date.now())}-${mark(command, cwd)}`, blob]);
+        const store = storeOf(note, dir);
+        makeStore(note, store);
+        const blob = note(dir, ["hash-object", "-w", "--stdin"], { store, input: JSON.stringify(notice) }).trim();
+        note(dir, ["update-ref", `${NOTES}/${stamp(Date.now())}-${mark(command, cwd)}`, blob], { store });
       } catch {}
     return notice;
   });
@@ -3808,12 +3936,15 @@ function keptWork(command, cwd, opts = {}) {
   const fresh = `${NOTES}/${stamp(Date.now() - (opts.maxAgeMs ?? 3600000))}`;
   return [...losing(command, cwd).keys()].flatMap((dir) => {
     try {
-      const refs = git(dir, ["for-each-ref", "--format=%(refname)", NOTES]).split(`
+      const store = storeOf(git, dir);
+      if (!existsSync(store))
+        return [];
+      const refs = git(dir, ["for-each-ref", "--format=%(refname)", NOTES], { store }).split(`
 `).filter((ref) => ref.endsWith(`-${mark(command, cwd)}`) || ref && ref < fresh);
       if (!refs.length)
         return [];
-      const notices = refs.filter((ref) => ref >= fresh).map((ref) => JSON.parse(git(dir, ["cat-file", "blob", ref])));
-      git(dir, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}
+      const notices = refs.filter((ref) => ref >= fresh).map((ref) => JSON.parse(git(dir, ["cat-file", "blob", ref], { store })));
+      git(dir, ["update-ref", "--stdin"], { store, input: refs.map((ref) => `delete ${ref}
 `).join("") });
       return notices;
     } catch {
@@ -4319,6 +4450,7 @@ export {
   detectAitc,
   discardsWork,
   evaluateBash,
+  evaluateFileWrite,
   evaluateMcpInput,
   evaluateWebQuery,
   formatAuditLine,

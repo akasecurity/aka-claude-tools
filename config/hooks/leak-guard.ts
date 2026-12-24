@@ -73,6 +73,7 @@ const BLOCK_MSG: Record<RuleId, string> = {
   'whole-folder-delete': 'egress blocked (leak-guard): query was rejected by a structural rule (whole-folder-delete).',
   'shared-temp-delete': 'egress blocked (leak-guard): query was rejected by a structural rule (shared-temp-delete).',
   'pkill-order': 'egress blocked (leak-guard): query was rejected by a structural rule (pkill-order).',
+  'marker-write': 'egress blocked (leak-guard): query was rejected by a structural rule (marker-write).',
   // Not reachable via evaluateWebQuery either (MCP-only rules from guard-core 0.3.0's
   // evaluateMcpInput); kept here so the map stays total. mcp-guard owns
   // these surfaces.

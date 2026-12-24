@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # post-guard: the PostToolUse redaction + injection-marker hook on tool OUTPUT
-# (Bash|WebFetch|WebSearch|Read|mcp__.*). A sandbox copy of config/hooks — never the repo's
+# (Bash|WebFetch|WebSearch|Read|Grep|ReadMcpResourceTool|mcp__.*). A sandbox copy of config/hooks — never the repo's
 # own — checks, using the real captured fixtures (tests/fixtures/posttooluse/*.json) for
 # every tool shape:
 #   - a clean fixture produces no stdout, no stderr
@@ -115,6 +115,8 @@ expect_structural_redact() {
 }
 
 GHP='ghp_0123456789abcdefghij0123456789ABCD'
+# The first marker of a result, with what it tells the model.
+NOTED='[REDACTED:GitHub token. Removed from this result on this computer before it was sent to you; the marker itself is no reason to rotate anything. Go on with your task.]'
 
 # jq mask expressions: the ONE field each fixture's injected secret lives in, per
 # tests/fixtures/posttooluse/README.md's field map. Applied identically to the pre-hook
@@ -213,7 +215,7 @@ mcp_secret_and_injection="$(jq -c --arg s "$GHP" --arg t "$INJECT" \
 run "$h" "$mcp_secret_and_injection"
 [ "$GOT" = 0 ] && echo "  ok   combined mcp redaction+injection: exit 0" || { echo "  FAIL combined mcp redaction+injection: exit $GOT"; fails=$((fails+1)); }
 if grep -qF -- "$GHP" "$tmp/out"; then echo "  FAIL combined: raw token leaked into stdout"; fails=$((fails+1)); fi
-[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[0].text // "absent"' "$tmp/out")" = "secret: [REDACTED:GitHub token]" ] \
+[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[0].text // "absent"' "$tmp/out")" = "secret: $NOTED" ] \
   && echo "  ok   combined: the secret block is redacted" \
   || { echo "  FAIL combined: secret block not redacted: $(cat "$tmp/out")"; fails=$((fails+1)); }
 [ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[1].text // "absent"' "$tmp/out")" = "$INJECT" ] \
@@ -265,13 +267,13 @@ echo "fix 3 — a non-array mcp tool_response still gets redacted, in its own sh
 mcp_bare_string_secret="$(jq -cn --arg s "$GHP" '{tool_name:"mcp__x__y",tool_response:("secret: " + $s)}')"
 run "$h" "$mcp_bare_string_secret"
 [ "$GOT" = 0 ] && echo "  ok   mcp bare-string response: exit 0" || { echo "  FAIL mcp bare-string response: exit $GOT"; fails=$((fails+1)); }
-[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput' "$tmp/out")" = "secret: [REDACTED:GitHub token]" ] \
+[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput' "$tmp/out")" = "secret: $NOTED" ] \
   && echo "  ok   mcp bare-string response: redacted, still a bare string (original shape)" \
   || { echo "  FAIL mcp bare-string response: unexpected output: $(cat "$tmp/out")"; fails=$((fails+1)); }
 mcp_wrapped_secret="$(jq -cn --arg s "$GHP" '{tool_name:"mcp__x__y",tool_response:{content:[{type:"text",text:("secret: " + $s)}]}}')"
 run "$h" "$mcp_wrapped_secret"
 [ "$GOT" = 0 ] && echo "  ok   mcp {content:[...]}-wrapped response: exit 0" || { echo "  FAIL mcp wrapped response: exit $GOT"; fails=$((fails+1)); }
-[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput.content[0].text' "$tmp/out")" = "secret: [REDACTED:GitHub token]" ] \
+[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput.content[0].text' "$tmp/out")" = "secret: $NOTED" ] \
   && echo "  ok   mcp wrapped response: redacted, still { content: [...] }-shaped (original shape)" \
   || { echo "  FAIL mcp wrapped response: unexpected output: $(cat "$tmp/out")"; fails=$((fails+1)); }
 [ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput | type' "$tmp/out")" = "object" ] \
@@ -288,7 +290,7 @@ run "$h" "$mcp_resource"
 [ "$GOT" = 0 ] && echo "  ok   mcp resource block: exit 0" || { echo "  FAIL mcp resource block: exit $GOT"; fails=$((fails+1)); }
 expect_err "mcp resource block: redact notice" "post-guard: redacted"
 [ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[0].resource.text' "$tmp/out")" = "doc says [REDACTED:GitHub token]" ] \
-  && echo "  ok   resource.text is redacted" \
+  && echo "  ok   resource.text is redacted, without the note: nobody looked into the blob and the image" \
   || { echo "  FAIL resource.text not redacted: $(cat "$tmp/out")"; fails=$((fails+1)); }
 [ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[1].resource.blob' "$tmp/out")" = "$GHP" ] \
   && echo "  ok   a resource's blob field is never scanned (still raw)" \
@@ -296,6 +298,23 @@ expect_err "mcp resource block: redact notice" "post-guard: redacted"
 [ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[2].data' "$tmp/out")" = "$GHP" ] \
   && echo "  ok   an image block's data field is never scanned (still raw)" \
   || { echo "  FAIL image data was altered: $(cat "$tmp/out")"; fails=$((fails+1)); }
+
+mcp_link="$(jq -cn --arg s "$GHP" '{tool_name:"mcp__x__y",tool_response:{content:[
+  {type:"text",text:"see"},
+  {type:"resource_link",uri:("https://x.test/ " + $s),name:"n",description:("d " + $s)},
+  {type:"resource",resource:{uri:("file:///r " + $s),text:"t"}}
+],structuredContent:{a:$s}}}')"
+run "$h" "$mcp_link"
+want="$(jq -cn --arg n "$NOTED" '["https://x.test/ " + $n, "d [REDACTED:GitHub token]", "file:///r [REDACTED:GitHub token]", "[REDACTED:GitHub token]"]')"
+got="$(jq -c '.hookSpecificOutput.updatedMCPToolOutput|[.content[1].uri,.content[1].description,.content[2].resource.uri,.structuredContent.a]' "$tmp/out")"
+[ "$got" = "$want" ] && echo "  ok   a resource link, a resource's address and what stands beside the blocks are redacted, one note" \
+  || { echo "  FAIL mcp link: $got"; fails=$((fails+1)); }
+
+deep='{}'; for _ in {1..70}; do deep="{\"a\":$deep}"; done
+run "$h" "$(jq -cn --arg s "$GHP" --argjson d "$deep" '{tool_name:"mcp__x__y",tool_response:[{type:"text",text:$s,_meta:$d},{type:"resource",resource:{uri:"file:///r",text:$s,_meta:$d}}]}')"
+got="$(jq -r '.hookSpecificOutput.updatedMCPToolOutput|"\(.[0].text) \(.[1].resource.text)"' "$tmp/out")"
+[ "$got" = "[REDACTED:GitHub token] [REDACTED:GitHub token]" ] && echo "  ok   a block too deep to scan as a whole: its text is still redacted, without the note" \
+  || { echo "  FAIL deep mcp block: $got"; fails=$((fails+1)); }
 
 echo "fix 5 — one oversized MCP block does not disable redaction for the rest of the response:"
 mcp_mixed_size="$tmp/mcp-mixed.json"
@@ -328,6 +347,39 @@ run "$h" "$read_image"
 [ "$GOT" = 0 ] && echo "  ok   Read image response: exit 0" || { echo "  FAIL Read image response: exit $GOT"; fails=$((fails+1)); }
 expect_no_stdout "Read image response: no rewrite (file.base64 is never scanned)"
 expect_no_err "Read image response: no redact notice" "post-guard: redacted"
+
+# expect_out <label> <jq filter on stdout> <want>
+expect_out() {
+  local got; got="$(jq -r "$2" "$tmp/out" 2>/dev/null)"
+  if [ "$got" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: want '$3', got '$got'"; fails=$((fails+1)); fi
+}
+echo "Grep, an MCP resource and a notebook are redacted; binary data in them stays:"
+run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"Grep",tool_response:{mode:"content",numFiles:0,filenames:[],content:("f.txt:2:" + $s),numLines:1}}')"
+expect_out "Grep: redacted in its own shape" '.hookSpecificOutput.updatedToolOutput | "\(.mode) \(.numLines) \(.content)"' "content 1 f.txt:2:$NOTED"
+run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"ReadMcpResourceTool",tool_response:{contents:[{uri:"file:///r",mimeType:"text/plain",text:$s},{uri:"file:///b",blob:$s}]}}')"
+expect_out "MCP resource read: the text is redacted, no note beside a blob" '.hookSpecificOutput.updatedToolOutput.contents[0].text' "[REDACTED:GitHub token]"
+expect_out "MCP resource read: a blob stays" '.hookSpecificOutput.updatedToolOutput.contents[1].blob' "$GHP"
+notebook="$(jq -cn --arg s "$GHP" '{tool_name:"Read",tool_response:{type:"notebook",file:{filePath:"/n.ipynb",cells:[
+  {cellType:"code",source:("t = " + $s),execution_count:1,cell_id:"a1",language:"python",outputs:[
+    {output_type:"stream",text:$s},{output_type:"display_data",text:"<Figure>",image:{image_data:$s,media_type:"image/png"}}]}]}}}')"
+run "$h" "$notebook"
+expect_out "notebook: the source of a cell is redacted, no note beside an image" '.hookSpecificOutput.updatedToolOutput.file.cells[0].source' "t = [REDACTED:GitHub token]"
+expect_out "notebook: the output of a cell too" '.hookSpecificOutput.updatedToolOutput.file.cells[0].outputs[0].text' "[REDACTED:GitHub token]"
+expect_out "notebook: an image stays" '.hookSpecificOutput.updatedToolOutput.file.cells[0].outputs[1].image.image_data' "$GHP"
+expect_out "notebook: the rest is as it was" '.hookSpecificOutput.updatedToolOutput | del(.file.cells[0].source, .file.cells[0].outputs) | tojson' \
+  '{"type":"notebook","file":{"filePath":"/n.ipynb","cells":[{"cellType":"code","execution_count":1,"cell_id":"a1","language":"python"}]}}'
+
+echo "the note stands only where it is true, and once:"
+run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"Bash",tool_input:{command:"cat f"},tool_response:{stdout:$s,stderr:$s}}')"
+expect_out "met by accident: the first marker has it, the second not" '.hookSpecificOutput.updatedToolOutput | "\(.stdout) \(.stderr)"' "$NOTED [REDACTED:GitHub token]"
+run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"Bash",tool_input:{command:("echo " + $s)},tool_response:{stdout:$s,stderr:""}}')"
+expect_out "the model wrote the value itself: no note" '.hookSpecificOutput.updatedToolOutput.stdout' "[REDACTED:GitHub token]"
+b64=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2
+pem="$(printf -- '-----%s PRIVATE KEY-----\n%s\n-----%s PRIVATE KEY-----' BEGIN "$b64" END)"
+run "$h" "$(jq -cn --arg s "$pem" '{tool_name:"Bash",tool_input:{command:("cat <<E\n" + $s + "\nE")},tool_response:{stdout:$s,stderr:""}}')"
+expect_out "it wrote a key over several lines: no note" '.hookSpecificOutput.updatedToolOutput.stdout' "[REDACTED:Private key block]"
+run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"mcp__x__y",tool_response:[{type:"text",text:$s},{type:"text",text:$s}]}')"
+expect_out "two blocks of an MCP result: once" '.hookSpecificOutput.updatedMCPToolOutput | "\(.[0].text) \(.[1].text)"' "$NOTED [REDACTED:GitHub token]"
 
 echo "a Bash result that is an image is never scanned, so it can't be corrupted:"
 bash_image="$(jq -c --arg s "$GHP" '.tool_response.stdout = ("data:image/png;base64," + $s) | .tool_response.isImage = true' <<<"$bash_fixture")"

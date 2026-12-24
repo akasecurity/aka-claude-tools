@@ -1771,7 +1771,7 @@ apply_additions() {
     # are all PreToolUse. Register with bun's ABSOLUTE path (same two-token quoted shape
     # as the other bun hooks): both tokens shq()-quoted so spaces/metachars/quotes don't split.
     add="$(jq --arg cmd "cd / && $(shq "$bun_bin") $cqd/hooks/post-guard.ts" \
-      '.hooks.PostToolUse += [{matcher:"Bash|WebFetch|WebSearch|Read|mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
+      '.hooks.PostToolUse += [{matcher:"Bash|WebFetch|WebSearch|Read|Grep|ReadMcpResourceTool|mcp__.*",hooks:[{type:"command",command:$cmd}]}]' <<<"$add")"
     ok "post-guard enabled (bun: $bun_bin)"
   fi
   if is_selected prompt-guard "$_sel_ids"; then

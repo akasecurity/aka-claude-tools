@@ -92,7 +92,7 @@ don't specify one:
   command-guard (needs `bun`; also blocks writes to shell startup files),
   mcp-guard (needs `bun`; MCP server allow/deny lists plus a secret scan of MCP inputs),
   post-guard (needs `bun`; redacts secret-shaped values from what a shell command
-  prints and what a file read, a web fetch, a web search, or an MCP tool call returns, and warns, never blocks, on
+  prints and what a file or notebook read, a search in files, a web fetch, a web search, or an MCP tool call returns, and warns, never blocks, on
   prompt-injection phrasing in that returned content),
   rtk-safe (inert until stable `rtk` >= 0.49.0 is installed), responsive status line, shell-audit,
   the recommended nonessential-traffic toggles that don't touch Remote Control

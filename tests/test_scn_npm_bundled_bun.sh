@@ -213,7 +213,7 @@ fi
 cmd="$(jq -r '.hooks.PreToolUse[]? | select(.matcher=="Bash") | .hooks[]?.command // empty
               | select(endswith("/command-guard.ts"))' "$settings")"
 if [ -z "$cmd" ]; then
-  echo "FAIL: command-guard not registered under the Bash matcher"
+  echo "FAIL: command-guard not registered on Bash and file writes"
   cat "$settings"
   exit 1
 fi

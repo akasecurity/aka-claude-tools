@@ -18,7 +18,7 @@ tool_use_id, duration_ms
 
 - **Bash** (`Bash.json`) — `tool_response` is an object: `{ stdout, stderr, interrupted, isImage,
   noOutputExpected }`. What a command writes to stderr was in `stdout` too in the captures. A command
-  that fails fires `PostToolUseFailure` instead, with the text in `error`, and no hook output replaces it.
+  that fails fires `PostToolUseFailure` instead, with the text in `error`, and no output of such a hook replaces it.
 - **Read** (`Read.json`) — `tool_response` is an object: `{ type: "text", file: { filePath,
   content, numLines, startLine, totalLines } }`. The file text is at
   `tool_response.file.content`, a plain string.
@@ -36,6 +36,12 @@ tool_use_id, duration_ms
   `{ content: [...] }` object: `[{ type: "text", text }, ...]`. This matches the raw MCP
   `tools/call` result content array. There is also a top-level `mcp_server: { name,
   source }` field alongside the usual envelope, absent for built-in tools.
+
+Two more shapes, seen on 2.1.358 and built by hand in the test:
+
+- **Read of a notebook** — `{ type: "notebook", file: { filePath, cells: [{ cellType, source, execution_count, cell_id,
+  language, outputs: [{ output_type, text, image: { image_data, media_type } }] }] } }`.
+- **ReadMcpResourceTool** — `{ contents: [{ uri, mimeType, text }] }`.
 
 So the text a post-guard redaction pass needs to scan is: `tool_response.file.content`
 (Read), `tool_response.result` (WebFetch), `tool_response.results[0].content[*].url` +

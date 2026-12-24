@@ -31,7 +31,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|WebFetch|WebSearch|Read|mcp__.*",
+        "matcher": "Bash|WebFetch|WebSearch|Read|Grep|ReadMcpResourceTool|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -50,5 +50,8 @@
         ]
       }
     ]
-  }
+  },
+  "modules": [
+    "./clean-results.js"
+  ]
 }

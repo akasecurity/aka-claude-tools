@@ -520,6 +520,8 @@ _AKA_HOOK_JQ_DEFS='
 # additions.json matcher for its hook). Format: JSON array of {hook (basename), matcher
 # (the superseded string)}.
 #
+# post-guard.ts gained Bash, then Grep and ReadMcpResourceTool.
+#
 # CURRENT ENTRY (#2615): leak-guard.ts "WebSearch|WebFetch|mcp__searxng__" → "…|mcp__searxng__.*".
 # Claude Code treats a matcher of only [A-Za-z0-9_|] as a list of EXACT tool names, so the bare
 # "mcp__searxng__" prefix matched no real tool and SearXNG calls skipped the egress guard; an MCP
@@ -537,7 +539,7 @@ _AKA_HOOK_JQ_DEFS='
 # entry would now FAIL the SUBSET INVARIANT (no live additions.json hook ends in leak-guard.sh).
 # The build_superseded_add machinery below remains for a FUTURE matcher-only broadening (a hook
 # whose FILE NAME is unchanged across the broadening); add an entry then.
-AKA_SUPERSEDED_MATCHERS='[{"hook":"leak-guard.ts","matcher":"WebSearch|WebFetch|mcp__searxng__"},{"hook":"post-guard.ts","matcher":"WebFetch|WebSearch|Read|mcp__.*"}]'
+AKA_SUPERSEDED_MATCHERS='[{"hook":"leak-guard.ts","matcher":"WebSearch|WebFetch|mcp__searxng__"},{"hook":"post-guard.ts","matcher":"WebFetch|WebSearch|Read|mcp__.*"},{"hook":"post-guard.ts","matcher":"Bash|WebFetch|WebSearch|Read|mcp__.*"}]'
 
 # build_superseded_add <add-json> → a SYNTHETIC add (JSON on stdout, or {} if none apply)
 # Maps the kit's real registrations (<add-json> — exactly what is registered THIS run) onto

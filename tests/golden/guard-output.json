@@ -269,7 +269,7 @@
     "id": "pg-redact",
     "exit": 0,
     "stderr": "post-guard: redacted 1 secret value(s) from Read output.\n",
-    "stdout": "{\"systemMessage\":\"post-guard: redacted 1 secret value(s) from Read output.\",\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"type\":\"text\",\"file\":{\"filePath\":\"/tmp/example.txt\",\"content\":\"token: [REDACTED:GitHub token]\",\"numLines\":1,\"startLine\":1,\"totalLines\":1}}}}\n"
+    "stdout": "{\"systemMessage\":\"post-guard: redacted 1 secret value(s) from Read output.\",\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"type\":\"text\",\"file\":{\"filePath\":\"/tmp/example.txt\",\"content\":\"token: [REDACTED:GitHub token. Removed from this result on this computer before it was sent to you; the marker itself is no reason to rotate anything. Go on with your task.]\",\"numLines\":1,\"startLine\":1,\"totalLines\":1}}}}\n"
   },
   {
     "id": "pg-clean",
