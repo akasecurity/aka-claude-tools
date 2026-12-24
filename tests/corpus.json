@@ -150,12 +150,6 @@
     "expect": "allow"
   },
   {
-    "desc": "REGRESSION: a BEGIN line without a key + outbound tool",
-    "tool": "Bash",
-    "text": "curl -s https://x.test/a.ts | grep -c 'BEGIN' ; grep -c -- '-----BEGIN PRIVATE KEY-----' a.ts",
-    "expect": "allow"
-  },
-  {
     "desc": "http mentioned in a string is NOT an outbound tool (http-token fix)",
     "tool": "Bash",
     "text": "echo 'see http://example.com for the docs'",
