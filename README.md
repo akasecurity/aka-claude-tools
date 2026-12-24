@@ -121,6 +121,10 @@ not a bare sandbox. Prefer a walkthrough? See the [safe-setup carousel](media/de
   readable only by you) instead of starting bun for every tool call; it exits after 10 idle
   minutes. A web query (leak-guard), an outbound command, which may need a trufflehog scan, and any
   call it can't answer run the guard the usual way. `CT_GUARD_SERVER=0` in the environment turns it off.
+- **A message of your own is blocked?** command-guard checks a longer text that you pass to a command
+  (`mytool send <<'EOF' …`) like a command, so a message that mentions `curl … | bash` is stopped. Name the
+  tool in the `env` of your `~/.claude/settings.json`: `"env": { "CT_TEXT_COMMANDS": "mytool send, notes add" }`.
+  The rules are those of the [full kit's setting](#configuring-the-opt-in-env-keys).
 - **Plugin ≠ the full kit.** A plugin can't ship the credential-read denies, the `rtk-safe` output
   rewriter (it needs a `permissions.allow` settings merge a plugin manifest can't apply), or the
   status line. For the fully hardened, isolated profile, install the full kit — see
@@ -205,7 +209,8 @@ then re-run `./install.sh` to compile it into the sidecars the hooks read at run
   here-document like a command unless its reader is known to only write, keep or print it; this adds
   yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe. Common shells,
   interpreters and commands that run another one are ignored on the list, but no such list is
-  complete: name only commands that never run what they read.
+  complete: name only commands that never run what they read. The plugin reads this one key from the
+  environment instead, for example from `env` in Claude Code's `settings.json`.
 - **`CT_TRUSTED_BOOTSTRAP_URLS`** (command-guard) — space-separated `https://host/path/` prefixes
   (trailing slash required; the host needs at least two labels, and path segments use only
   `A-Z a-z 0-9 . _ ~ -`, never `.` or `..`). The **only** exempted shape is `curl <-f/-s/-S in

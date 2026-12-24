@@ -25,16 +25,16 @@ package alone does not change a profile. For the plugin, update it.
 - **The kit and the plugin ship trufflehog's keyword list for 3.101.0** instead of 3.100.1. With another version, run
   `aka-claude-tools keywords refresh` to keep the guards from handing trufflehog every text.
 - **`CT_TEXT_COMMANDS` names commands of your own that only take a text**, such as `mytool send`, so that a message
-  which mentions a dangerous command is not blocked. Empty by default.
+  which mentions a dangerous command is not blocked. Empty by default. The kit reads it from
+  `aka-claude-tools.config`, the plugin from the environment (`env` in Claude Code's `settings.json`).
 - **The daily `trufflehog prefilter off` notice says what it means:** the guards are slower, and no check is lost.
 
 ### Fixed
 - **command-guard reads here-documents more strictly.** The text of one is checked like a command unless its reader only
   writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. **If you have a command of your
   own that takes a message this way,** a message that mentions a dangerous command can be blocked now where it was not
-  before: name the command in `CT_TEXT_COMMANDS`. That setting needs the full kit. The text of a
-  Python program is scanned for secrets when it names an outbound tool, and so is a text that the same command sends
-  away, for example with `git push`, `gh`, `scp` or `ssh`.
+  before: name the command in `CT_TEXT_COMMANDS`. The text of a Python program is scanned for secrets when it names an
+  outbound tool, and so is a text that the same command sends away, for example with `git push`, `gh`, `scp` or `ssh`.
 - **prompt-guard no longer warns about encoded text that only holds a word such as `bash`, `curl` or `example.sh`.** It
   now looks for the shape of a command, such as a pipe into a shell or `bash -c`, and names less than before.
 

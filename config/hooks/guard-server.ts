@@ -112,13 +112,17 @@ function signature(): string {
   }).join('|');
 }
 
+// CT_TEXT_COMMANDS here is the one of the call that started this server, not of the call to answer. The
+// client leaves a call with a here-document to the guard when its own environment has the setting.
+const guardEnv = { ...process.env, CT_TEXT_COMMANDS: undefined };
+
 /** Runs one guard in this process, as the script would for `payload` on stdin; null when the call
  * needs trufflehog, whatever the guard answered without it. */
 async function runGuard(guard: Guard, payload: string): Promise<Result | null> {
   const mod = await import(join(hooksDir, `${guard}.ts`));
   let needsScan = false;
   const scanner = () => { needsScan = true; return 'clean' as const; };
-  const r: Result = guard === 'command-guard' ? await mod.run(payload, process.env, scanner)
+  const r: Result = guard === 'command-guard' ? await mod.run(payload, guardEnv, scanner)
     : await mod.run(() => payload, scanner);
   return needsScan ? null : r;
 }

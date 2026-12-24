@@ -441,6 +441,16 @@ function loadTrustedBootstrap(): { rules: BootstrapRule[]; textCommands?: string
   return stale ? { rules, textCommands, warn: BOOTSTRAP_STALE_NOTICE } : { rules, textCommands };
 }
 
+// A plugin has no aka-claude-tools.config, so there CT_TEXT_COMMANDS comes from the environment (the "env" of
+// Claude Code's settings.json). The same characters as the installer accepts; anything else is not used, loudly.
+function envTextCommands(raw: string | undefined): { textCommands: string[]; warn?: string } {
+  if (!raw || !raw.trim()) return { textCommands: [] };
+  if (!/^[A-Za-z0-9._, -]+$/.test(raw)) {
+    return { textCommands: [], warn: '⚠️ command-guard: CT_TEXT_COMMANDS is not used: it may hold only command words (A-Z a-z 0-9 . _ -) with spaces, separated by commas.' };
+  }
+  return { textCommands: raw.split(',').map((t) => t.trim().replace(/ +/g, ' ')).filter(Boolean) };
+}
+
 // The session's project directory, from the hook input's `cwd`. Only an absolute path is
 // passed on: a project's .claude/settings(.local).json can switch ai-tc off for itself.
 function projectOpt(input: { cwd?: unknown }): { projectDir?: string } {
@@ -554,6 +564,11 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
     textCommands = tb.textCommands ?? [];
     if (tb.warn) say(P + tb.warn);
   }
+  if (command.includes('<<') && isPluginInstall()) {
+    const own = envTextCommands(env.CT_TEXT_COMMANDS);
+    textCommands = own.textCommands;
+    if (own.warn) say(P + own.warn);
+  }
 
   // parsePatterns() is called INSIDE this try (not hoisted above it): a throw here must
   // still route to coreUnavailable() below, same as a throw from evaluateBash itself.
@@ -627,7 +642,7 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
 class Exit { constructor(readonly code: 0 | 2) {} }
 function exit(code: 0 | 2): never { throw new Exit(code); }
 
-/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR is the only key read). `scanner` stands in for the trufflehog scan
+/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR, and CT_TEXT_COMMANDS in a plugin, are the only keys read). `scanner` stands in for the trufflehog scan
  * (the guard server passes one that only notes that a scan is needed).
  * Returns the exit code (0 allow, 2 block) and the stderr text the hook would print. Never throws. */
 export async function run(raw: string, env: HookEnv, scanner?: SecretScanner): Promise<{ code: 0 | 2; stderr: string }> {

@@ -54,6 +54,8 @@ my ($dir, $name) = $guard =~ m{^(/.*)/(command-guard|mcp-guard|post-guard)\.ts$}
 my $home = $ENV{HOME};
 fallback() unless defined $home && $home =~ m{^/} && $home !~ /\n/ && $dir !~ /\n/;
 fallback() if length($q) > 1024 * 1024;
+# The server does not know this call's environment. CT_TEXT_COMMANDS counts only for a here-document.
+fallback() if $name eq 'command-guard' && ($ENV{CT_TEXT_COMMANDS} // '') ne '' && $q =~ /<<|\\u003c/i;
 my $run = "$home/.aka-claude-tools/run";
 
 my $h = 0x811c9dc5;
