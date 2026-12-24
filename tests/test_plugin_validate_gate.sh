@@ -16,6 +16,18 @@ echo "plugin-validate-gate"
 base | gate >/dev/null; assert_eq "approved warning + Provides list passes" 0 "$?"
 { base; printf '\nHosts not read for: hooks (3)\n\n%s\n' "$DIRS"; } | gate >/dev/null
 assert_eq "directory-checks section is ignored" 0 "$?"
+MOD='  ❯ ./clean-results.js hooks: session.append{door=response|tool-result|delivery|prompt}
+  ❯ ./clean-results.js gating hook without .catch: session.append{door=response|tool-result|delivery|prompt}
+  ❯ ./clean-results.js env writes: nothing
+  ❯ ./clean-results.js env reads: HOME
+  ❯ ./clean-results.js calls: '
+CALLS='$.clock.now (via leftToAitc), $.env.get (via leftToAitc), $.fs.read (via leftToAitc), $.fs.stat (via leftToAitc), $.session.id (via leftToAitc)'
+withmod() { printf '⚠ Found 1 warning:\n\n%s\n\nValidating hooks: x\n\n%s\n\nProvides:\n\n  ❯ modules: hooks/%s\n%s\n' "$NAME" "$MOD$1" "$2" "$HOOK"; }
+withmod "$CALLS" clean-results.js | gate >/dev/null; assert_eq "the plugin's own module passes" 0 "$?"
+withmod "$CALLS, \$.fs.write (via leftToAitc)" clean-results.js | gate >/dev/null; assert_eq "a module that calls something else fails" 1 "$?"
+withmod "$CALLS" clean-results.js | sed 's/env reads: HOME/env reads: HOME, API_KEY/' | gate >/dev/null; assert_eq "a module that reads another variable fails" 1 "$?"
+withmod "$CALLS" clean-results.js | sed 's/env writes: nothing/env writes: PATH/' | gate >/dev/null; assert_eq "a module that writes a variable fails" 1 "$?"
+withmod "$CALLS" other.js | gate >/dev/null; assert_eq "another module fails" 1 "$?"
 { base; printf '\n⚠ Found 1 warning:\n\n  ❯ other: something else\n'; } | gate >/dev/null
 assert_eq "extra warning after the Provides list fails" 1 "$?"
 { base; printf '\n✘ Found 2 errors:\n'; } | gate >/dev/null

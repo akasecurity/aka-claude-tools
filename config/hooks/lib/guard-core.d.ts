@@ -1,7 +1,7 @@
 export type Harness = "claude" | "codex" | "antigravity" | "grok";
-export type RuleId = "pipe-to-shell" | "startup-write" | "search-exec" | "patterns-unavailable" | "secret-detected" | "org-marker" | "credential-shape" | "mcp-server-denied" | "mcp-server-not-allowed" | "mcp-input-unscannable";
+export type RuleId = "pipe-to-shell" | "startup-write" | "search-exec" | "whole-folder-delete" | "shared-temp-delete" | "pkill-order" | "marker-write" | "patterns-unavailable" | "secret-detected" | "org-marker" | "credential-shape" | "mcp-server-denied" | "mcp-server-not-allowed" | "mcp-input-unscannable";
 export interface Notice {
-	level: "warn" | "alert";
+	level: "info" | "warn" | "alert";
 	code: string;
 	message: string;
 	/** With `scanner-unavailable`: whether there is no trufflehog, or it did not finish the scan. */
@@ -70,6 +70,28 @@ export interface EvalContext {
 }
 export declare function evaluateBash(command: string, ctx?: EvalContext): Decision;
 export declare function evaluateWebQuery(text: string, ctx?: EvalContext): Decision;
+export interface Discard {
+	dir: string | null;
+	paths: string[] | null;
+	untracked: boolean;
+	ignored: boolean;
+}
+/** The git commands in `command` that can throw work away, and the folder each one runs in. */
+export declare function discardsWork(command: string, cwd: string): Discard[];
+export interface KeepOptions {
+	maxBytes?: number;
+	maxFiles?: number;
+	copies?: number;
+	minAgeMs?: number;
+	timeoutMs?: number;
+	tellLater?: boolean;
+}
+/** Keeps a copy of the work that `command` can throw away. One notice for each folder with something to lose. */
+export declare function keepUnsavedWork(command: string, cwd: string, opts?: KeepOptions): Notice[];
+/** The notices stored with `tellLater`, for an agent that can only be told in the output of the command. Each comes once. */
+export declare function keptWork(command: string, cwd: string, opts?: {
+	maxAgeMs?: number;
+}): Notice[];
 export type McpPolicy = {
 	allow?: string[];
 	deny?: string[];
@@ -204,7 +226,20 @@ export interface RedactValueResult<T> {
 	truncatedScan: boolean;
 }
 /**
- * Replaces every credential-shape match with `[REDACTED:<label>]`. Finds every credential
+ * Before a file is written: does the text hold a marker of ours? Then an agent read a cleaned file and writes it back, and
+ * the marker would take the place of the real value. `input` is what the write or edit tool of any harness gets. A marker
+ * that the replaced text has too may stay. In a patch, only added lines count.
+ */
+export declare function evaluateFileWrite(input: unknown): Decision;
+export interface RedactOptions {
+	/** Put the note into the first marker. Only for text that reaches the agent in no other way than cleaned. */
+	note?: boolean;
+	/** What the agent wrote for this call. A value that is in it has been at the model provider, so there is no note then. */
+	input?: unknown;
+}
+/**
+ * Replaces every credential-shape match with `[REDACTED:<label>]`. With `options.note` the first
+ * marker also carries `NOTE`, unless one of the values is in `options.input`. Finds every credential
  * pattern's matches independently over the original text, extends each over its containing
  * identifier-shaped run, and merges overlapping/touching spans (see the span-union comment
  * above) — one replacement per merged span, labeled with whichever constituent match started
@@ -216,7 +251,7 @@ export interface RedactValueResult<T> {
  * `tests/redact.test.ts`'s idempotence cases). `patterns: null` is an explicit "don't scan" and
  * returns the input unchanged; the default pulls the bundled `DEFAULT_PATTERNS`.
  */
-export declare function redactText(text: string, patterns?: PatternSet | null | undefined): RedactTextResult;
+export declare function redactText(text: string, patterns?: PatternSet | null | undefined, options?: RedactOptions): RedactTextResult;
 /**
  * Walks plain objects and arrays (including object keys), redacting string leaves with
  * `redactText`. Keeps every non-string value and the overall structure, and returns a new
@@ -241,6 +276,8 @@ export declare function redactText(text: string, patterns?: PatternSet | null | 
  * across two separate fields (half the token in one key's value, the rest in another) is never
  * reassembled and would not be caught.
  *
+ * The note goes once into the first marker of a value, never into a key.
+ *
  * If two different object keys redact to the same label (two distinct secrets of the same
  * credential type as sibling keys), the second key's redacted name is disambiguated with a
  * `#2`, `#3`, … suffix rather than silently overwriting the first key's entry.
@@ -248,7 +285,7 @@ export declare function redactText(text: string, patterns?: PatternSet | null | 
 export declare function redactValue<T>(value: T, patterns?: PatternSet | null | undefined, limits?: {
 	maxChars?: number;
 	maxDepth?: number;
-}): RedactValueResult<T>;
+} & RedactOptions): RedactValueResult<T>;
 /** One `output-injection-marker` warn notice if any `INJECTION_MARKERS` regex matches, else none. */
 export declare function injectionMarkers(text: string): Notice[];
 /**

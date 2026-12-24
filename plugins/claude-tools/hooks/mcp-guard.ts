@@ -70,6 +70,10 @@ const BLOCK_MSG: Record<RuleId, (server: string) => string> = {
   'pipe-to-shell': () => 'blocked — MCP tool input was rejected by a Bash-only rule (pipe-to-shell).',
   'startup-write': () => 'blocked — MCP tool input was rejected by a Bash-only rule (startup-write).',
   'search-exec': () => 'blocked — MCP tool input was rejected by a Bash-only rule (search-exec).',
+  'whole-folder-delete': () => 'blocked — MCP tool input was rejected by a Bash-only rule (whole-folder-delete).',
+  'shared-temp-delete': () => 'blocked — MCP tool input was rejected by a Bash-only rule (shared-temp-delete).',
+  'pkill-order': () => 'blocked — MCP tool input was rejected by a Bash-only rule (pkill-order).',
+  'marker-write': () => 'blocked — MCP tool input was rejected by a rule for file writes (marker-write).',
 };
 const NOTICE_MSG: Record<string, string> = {
   // Not emitted while the scanner is pinned to 'clean'; kept for completeness.

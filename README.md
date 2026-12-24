@@ -40,9 +40,11 @@ adds the guardrails for the obvious foot-guns:
 - **Reading your credentials** (SSH keys, cloud tokens, `.env` files, keychains) → denied.
 - **`curl … | bash`** and friends (piping a web script straight into your shell) → blocked.
 - **Editing your shell startup files** (a common way things quietly persist) → blocked.
+- **Deleting your home folder, a system folder or what other sessions have in the shared temp folder** → blocked.
+- **Throwing away work that git has not saved** (`git reset --hard`, `git clean -f`) → a copy is kept in the repo's git folder first, and Claude is told how to get it back.
 - **Secrets leaving in a web request** → matched on your machine and blocked.
-- **Secrets already in the model's context** (what a command printed, a file it read, a page
-  it fetched, a search result, an MCP response) → redacted before the model sees them; fetched or MCP content
+- **Secrets that Claude meets by accident** (in what a command printed, a file it read, a search result, an MCP
+  response) → redacted before the model sees them, see [what is covered](#a-secret-that-claude-meets-by-accident); fetched or MCP content
   carrying a prompt-injection phrase like "ignore previous instructions" is flagged too.
 - **Context filling with noise** (chatty command output) → summarized before it reaches the model.
 - **A kit file quietly edited, or a security setting reverted** → flagged at the next
@@ -50,7 +52,7 @@ adds the guardrails for the obvious foot-guns:
 
 Nineteen small pieces, eleven on by default and eight opt-in. Each stands alone. Take what you want.
 
-**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching on egress. It does not detect PII, PHI, or cardholder data, and it does not redact. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from claude-tools, detection from ai-tc.
+**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching. It does not detect PII, PHI, or cardholder data. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from claude-tools, detection from ai-tc.
 
 ## Quick start
 
@@ -158,9 +160,9 @@ Prefer a visual tour? See the [what's-inside carousel](media/decks/whats-inside.
 | `secure-settings` | Denies reads of SSH keys, cloud creds, `.env`, keychains; blocks writes to shell startup files; no auto-loaded MCP servers. | on |
 | `sandbox` | Enables Claude Code's native OS-level sandbox, so Bash and every other tool run confined, not just the Read tool. Claude Code's own sandbox already merges `secure-settings`'s Read-deny credential paths into its filesystem restrictions at runtime, so this addition doesn't duplicate that list itself. While selected it owns `sandbox.enabled` (a manual edit back to `false` is warned about and set back to `true` on the next apply; deselect the addition to actually turn the sandbox off). Changes Bash behavior in every session; needs `bwrap` and `socat` on PATH on Linux (macOS always supported; skipped elsewhere with a notice). | opt-in |
 | `leak-guard` | Scans what the agent sends to the web and blocks anything shaped like a secret. Scanned locally, nothing uploaded to check it. | on |
-| `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, and credentials being shipped out. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
+| `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, deleting a home, system or shared temp folder, a mistyped `pkill` on macOS, and credentials being shipped out. Copies unsaved git work before a command throws it away. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
 | `mcp-guard` | Applies your MCP server allow/deny lists (`CT_MCP_ALLOW` / `CT_MCP_DENY`) and blocks MCP tool inputs carrying anything shaped like a secret. It runs on every MCP call, so it checks key shapes and your org markers only; trufflehog stays on the Bash and web egress guards, for latency. The plugin install scans only; the lists come with the full kit. | on |
-| `post-guard` | Redacts anything shaped like a secret from what a shell command prints and what a file read, a web fetch, a web search, or an MCP tool call returns, rewriting the output before the model sees it — a PostToolUse hook, so it rewrites rather than blocks. The output of a command that fails is not covered: Claude Code lets no hook replace it. Also warns, via Claude Code's `systemMessage` channel and to the model itself as additional context (never blocks), when fetched, searched, or MCP-returned content carries a prompt-injection phrase like "ignore previous instructions". An MCP resource block's own text is scanned like any other text; only image data and a resource's binary blob field are never scanned. | on |
+| `post-guard` | Redacts anything shaped like a secret from what a shell command prints and what a file or notebook read, a search in files, a web fetch, a web search, an MCP tool call or an MCP resource returns, rewriting the output before the model sees it — a PostToolUse hook, so it rewrites rather than blocks. The output of a command that fails and MCP errors are cleaned in the plugin only ([details](#a-secret-that-claude-meets-by-accident)). Also warns, via Claude Code's `systemMessage` channel and to the model itself as additional context (never blocks), when fetched, searched, or MCP-returned content carries a prompt-injection phrase like "ignore previous instructions". An MCP resource block's own text is scanned like any other text; only image data and a resource's binary blob field are never scanned. | on |
 | `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to text with the shape of a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
 | `rtk-safe` | Compresses supported standalone commands, including `grep`/`rg`. Native flags, exit codes and regex dialect are preserved, but long result sets are **summarized**: you get the first ~25 matches plus an exact count of what was hidden and a `rtk recall` handle to retrieve it. Requires stable [`rtk`](https://github.com/rtk-ai/rtk) ≥ 0.49.0; otherwise leaves commands unchanged. Leaves `head`, `-h`/`--help`, and anything with a shell operator or substitution untouched, and preserves project scripts and interpreter selection. `rg`'s auto-approval requires `command-guard`. | on |
 | `statusline` | A status bar with live context-fill and rate-limit gauges. | on |
@@ -242,6 +244,55 @@ Full format details and worked examples for all three keys live as comments dire
 setting any of them.
 
 </details>
+
+## A secret that Claude meets by accident
+
+A key or token in the result of a tool is replaced by a marker such as `[REDACTED:GitHub token]` before the model gets it. The
+first marker also says that the value was removed from this result on your computer and that the marker is no reason to rotate
+anything, so Claude goes on with its task. That sentence is left out when Claude itself wrote the value for that call, or when a part of the result
+was not checked: an image, other binary data, or a text that is too large.
+
+| Where | Plugin | Profile made by the installer |
+|---|---|---|
+| What a command prints, a file or notebook that Claude reads, a search in files, a web search, an MCP result or resource | cleaned | cleaned |
+| A command that fails, an MCP error, the events of a command that Claude watches in the background (`Monitor`) | cleaned, on Claude Code 2.1.287 or later | **not cleaned** |
+| A web page | the answer about the page is cleaned; the page itself goes to a second model call before any hook of the kit sees it | the same |
+| What you type, paste or attach with `@`, `CLAUDE.md` files, the output of a command inside a skill, commit subjects that Claude Code lists | not cleaned | not cleaned |
+
+The second row needs a module that only a plugin can bring along. To have it in a profile made by the installer, install the
+[plugin](#install-as-a-claude-code-plugin-guards-into-your-active-profile) there too, with `CLAUDE_CONFIG_DIR=<profile folder>`
+in front of both commands. What one of them has cleaned, the other leaves as it is.
+Where [ai-tc](https://github.com/akasecurity/ai-tc) runs in the session and both of its packs of secrets are set to redact, the module leaves these results to it; what
+ai-tc does not recognize or replace stays in the result. Where ai-tc only watches, warns, or is set to block anything, the module
+cleans the results itself.
+
+Only known kinds of keys are found: those of Anthropic, AWS, GitHub, OpenAI (project keys), Slack and Stripe, webhook
+secrets, and private keys.
+
+## Work that git has not saved
+
+Before `git reset --hard`, `git checkout -- <file>`, `git restore`, `git clean -f` or a forced switch, `command-guard` copies the
+files that would be lost into a small repo of their own, `aka-saved` in the git folder of the repo. The command then runs as
+usual. No push, clone or `git gc` of your repo takes the copies along. A copy stays for a week, the newest 50 stay longer.
+
+The agent is told the exact command to get a file back. To see or remove the copies yourself:
+
+```bash
+git --git-dir="$(git rev-parse --git-common-dir)/aka-saved" for-each-ref refs/saved   # the copies, the newest last
+rm -r "$(git rev-parse --git-common-dir)/aka-saved"                                   # remove all of them
+```
+
+Not copied:
+
+- files that git ignores, such as `.env`
+- a file that git does not know yet and that `git reset --hard` overwrites
+- a git repo inside a new folder; the message names it
+- more than 200 MB or 2,000 files at once, or a copy that would take more than 4 seconds
+- what `git stash drop` or `git worktree remove` takes away
+- work lost by a command inside `bash -c "…"` or a script, or in a folder named through a variable set elsewhere
+- a staged version of a file whose content on disk is back at the last commit, or that is gone from disk
+
+A copy keeps the content of a file byte for byte, not exact permissions such as `600`.
 
 ## Local security-event audit log
 

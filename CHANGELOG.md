@@ -8,12 +8,42 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.0] Secrets met by accident stay out of the model, unsaved git work is kept
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 ### Added
+- **Claude goes on when a secret was hidden from it.** The first marker in a cleaned result now says that the value was
+  removed from this result on this computer and that the marker is no reason to rotate anything. The sentence
+  is left out when Claude wrote the value itself for that call, or when a part of the result was not checked, such as an image.
+- **The plugin also cleans the output of a command that fails, MCP errors, and the events of a command that Claude watches
+  in the background.** It does so with a module (`hooks/clean-results.js`) that Claude Code 2.1.287 or later loads. A profile made
+  by the installer cannot load one, so there these stay as they are, unless the plugin is installed in it too. Where
+  ai-tc is set to redact secrets, the module leaves these results to it; what ai-tc does not recognize stays in them.
+- **post-guard cleans notebooks, the results of Grep, and MCP resources.** Images and other binary data in them stay as
+  they are. In an MCP result it now also cleans addresses, names and descriptions, not only the text.
+- **A token in a page that was turned into Markdown is found,** where `_` is written as `\_`.
+- **Work that git has not saved is copied before a command throws it away,** such as `git reset --hard`, `git checkout --
+  <file>` or `git clean -f`. The command runs, and Claude is told how to get a file back. The copies are in a small repo of
+  their own, `aka-saved` in the git folder, which no push or clone takes along. They stay for a week, the newest 50 for
+  longer. Not copied: files that git ignores, more than 200 MB, and more than 2,000 files at once.
+- **A command that deletes your home folder or a system folder is stopped.**
 - **post-guard also cleans what a shell command prints.** A key or token in the output of a command is replaced before the
-  model reads it, as in the output of the other tools. Not covered: the output of a command that fails, because Claude Code
-  lets no hook replace it. With ai-tc installed, it is left to ai-tc.
+  model reads it, as in the output of the other tools. With ai-tc installed, post-guard leaves it to ai-tc.
+
+### Changed
+- **post-guard is registered also on `Grep` and `ReadMcpResourceTool`.** The installer replaces its old registration; one that
+  you changed yourself stays as it is.
+- **The rule for shared temp folders is narrower.** `rm /tmp/x3-*` with a short prefix of one's own passes; `/tmp/*` and
+  `/tmp/tmp.*` are still stopped.
+- **The rule for `pkill` on macOS stops only an option behind the pattern.** Two patterns, a comment behind it and `pgrep`
+  pass.
+- **`git fetch` starts no trufflehog scan any more,** nor does an option `--fetch`. Known key shapes are still checked.
+  A secret that only trufflehog knows is no longer found in such a command.
 
 ### Fixed
+- **A `BEGIN PRIVATE KEY` line without a key may be sent,** for example in a search for that text.
 - **A private key that is cut off is replaced as a whole.** With line numbers or other text in front of each line, only its
   first line was replaced before.
 - **Text that only looks like a key stays:** a `BEGIN PRIVATE KEY` line in source code, and a public SSH key that stands alone.
@@ -562,7 +592,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0

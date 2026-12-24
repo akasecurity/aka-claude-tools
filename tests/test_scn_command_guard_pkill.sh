@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scenario — command-guard blocks BSD pkill/pgrep with options after the pattern.
+# Scenario — command-guard blocks BSD pkill with options after the pattern.
 #
 # BSD/macOS pkill and pgrep stop option parsing at the first pattern, so
 # `pkill -f foo -u 501 --` treats `-u`, `501` and `--` as extra patterns (OR'd). Nearly every
@@ -25,9 +25,11 @@ if [ "$(uname -s)" = Darwin ]; then
   # ── BLOCK (exit 2): an option or a second word after the first pattern ──────
   chk 2 "block: options after the pattern, then --"   "pkill -f 'tools/app/server.ts' -u \$(id -u) -- 2>/dev/null"
   chk 2 "block: -u after the pattern"                  'pkill -f foo -u 501'
-  chk 2 "block: pgrep with a trailing --"              "pgrep -lf 'x' --"
+  chk 0 "allow: pgrep stops nothing"                   "pgrep -lf 'x' --"
   chk 2 "block: after cd && sudo, quoted pattern"      'cd /x && sudo pkill -f "a b" -9; echo'
-  chk 2 "block: absolute path, two patterns"           '/usr/bin/pkill -f foo bar'
+  chk 2 "block: absolute path"                         '/usr/bin/pkill -f foo -9'
+  chk 0 "allow: two patterns without an option"        'pkill node npm'
+  chk 0 "allow: a comment behind the pattern"          'pkill -f vite # not -9'
   chk 2 "block: env assignment + wrapper, trailing -n" 'X=1 rtk pkill -f foo -n'
   chk 2 "block: -- then pattern then another word"     'pkill -- foo --bar'
   chk 2 "block: sudo -u <user> still inspects pkill"   'sudo -u root pkill -f foo -9'

@@ -1,18 +1,21 @@
 #!/usr/bin/env bun
 // aka-claude-tools:managed-hook — installer-owned; auto-removed on upgrade if renamed/retired. Safe to delete.
 /**
- * post-guard.ts — PostToolUse hook for tool OUTPUT (matcher Bash|WebFetch|WebSearch|Read|mcp__.*).
+ * post-guard.ts — PostToolUse hook for tool OUTPUT (matcher
+ * Bash|WebFetch|WebSearch|Read|Grep|ReadMcpResourceTool|mcp__.*).
  * bun is a hard dependency of this addition (see install.sh). Two independent passes over a
  * finished tool call's result, before the model reads it:
  *
  *   - Redaction: replaces credential-shaped values (guard-core's redactValue, the same shared
  *     pattern set every other guard in this kit reads) in the tool's response, and rewrites
  *     the response in its ORIGINAL shape via the Claude Code PostToolUse hook fields
- *     (`updatedToolOutput` for Bash/Read/WebFetch/WebSearch, `updatedMCPToolOutput` for `mcp__*`).
+ *     (`updatedMCPToolOutput` for `mcp__*`, `updatedToolOutput` for every other tool). The first
+ *     marker tells the model that the marker is no reason to rotate anything, unless the model
+ *     wrote it itself for this call, or a part of the result was too large to scan.
  *     Skipped for a tool ai-tc's own PostToolUse hook already covers in this profile — under
  *     Claude Code that's Bash, Read and WebFetch (see guard-core's coexistencePolicy/redactOutput);
- *     WebSearch and every `mcp__*` tool are never covered there, so this hook keeps redacting
- *     them regardless of ai-tc.
+ *     the other tools are never covered there, so this hook keeps redacting them regardless of
+ *     ai-tc.
  *   - Injection-marker warning: a heads-up, never a block, when fetched, searched, or
  *     MCP-returned content contains a phrase like "ignore previous instructions" — content the
  *     agent did not author and should treat as untrusted data, not new instructions. Runs on
@@ -21,14 +24,15 @@
  *     a local file the agent chose to read is not untrusted external content the same way.
  *     Neither is Bash output.
  *
- * A Bash command that fails (non-zero exit) fires PostToolUseFailure instead, whose text no
- * hook can replace, so a secret in the output of a failed command is not redacted.
+ * A Bash command that fails (non-zero exit) and an MCP call that ends in an error fire
+ * PostToolUseFailure instead, whose text no settings hook can replace. In the plugin,
+ * clean-results.ts cleans them; in a profile made by the installer they are not redacted.
  *
- * An MCP content block is scanned by both passes when it carries text: a `{ type: "text",
- * text }` block's own text, or a `{ type: "resource", resource: { text } }` embedded
- * resource's text payload. Everything else — an `image` block's data, a resource that only
- * carries `blob` (base64 binary), or any other block type — is never scanned or rewritten
- * and passes through byte-for-byte.
+ * Both passes look into an MCP content block that carries text. The injection scan reads the text of a
+ * `{ type: "text", text }` block or of an embedded `{ type: "resource", resource: { text } }`. The redaction
+ * pass covers everything in such a block and in a `resource_link`, also addresses, names and descriptions.
+ * An `image` block's data, a resource's `blob` (base64 binary) and any other block type are never
+ * scanned or rewritten and pass through as they are.
  *
  * A PostToolUse hook can't block a call that already ran, so this hook never exits non-zero
  * on a decision: it either rewrites the response (redaction), surfaces a user-facing notice
@@ -56,9 +60,12 @@ import { dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 
-interface HookInput { tool_name?: string; tool_response?: unknown; cwd?: unknown }
+interface HookInput { tool_name?: string; tool_input?: unknown; tool_response?: unknown; cwd?: unknown }
 type Core = typeof import('./lib/guard-core.js');
 type RedactValueResult = ReturnType<Core['redactValue']>;
+// `skipped`: a part was left out on purpose, such as an image.
+type Redacted = RedactValueResult & { skipped?: boolean };
+type Redact = (value: unknown) => RedactValueResult;
 type Say = (line: string) => void;
 
 const P = 'post-guard: ';
@@ -73,7 +80,7 @@ const REDACT_FAIL_MSG = P + 'redaction failed — this output was not fully chec
 const INJECTION_FAIL_MSG = P + 'injection scan failed — this output was not fully checked for injection markers.';
 
 // Tools this hook redacts output for. mcp__* is matched by prefix, not listed here.
-const REDACT_TOOLS = new Set(['Bash', 'Read', 'WebFetch', 'WebSearch']);
+const REDACT_TOOLS = new Set(['Bash', 'Read', 'Grep', 'WebFetch', 'WebSearch', 'ReadMcpResourceTool']);
 function isRedactTool(tool: string): boolean {
   return REDACT_TOOLS.has(tool) || tool.startsWith('mcp__');
 }
@@ -87,9 +94,8 @@ function isInjectionTool(tool: string): boolean {
 // The scannable text out of one MCP content block: a `{ type: "text", text }` block's own
 // text, or a `{ type: "resource", resource: { text } }` embedded resource's text payload.
 // Anything else — `image`, a resource that only carries `blob` (base64 binary), or an
-// unrecognised block type — has nothing scannable and returns ''. Shared by the redaction
-// pass (redactMcpResponse) and the injection scan (injectionScanText) below, so both
-// treat the same set of blocks as "has text" and neither scans image/blob content.
+// unrecognised block type — has nothing scannable and returns ''. For the injection scan
+// (injectionScanText below); the redaction pass goes wider, see redactMcpResponse.
 function mcpBlockText(block: unknown): string {
   if (!block || typeof block !== 'object' || Array.isArray(block)) return '';
   const b = block as Record<string, unknown>;
@@ -150,86 +156,98 @@ function injectionScanText(tool: string, resp: unknown): string {
   return '';
 }
 
-// Redacts an mcp__* tool_response block by block: a `{ type: "text", text }` block's text,
-// or a `{ type: "resource", resource: { text } }` block's embedded text payload (see
-// mcpBlockText above) — never an `image` block's data, never a resource's `blob` (base64
-// binary), and never anything outside a block's own text field. This block-aware walk
+// Redacts an mcp__* tool_response block by block: everything in a `text`, `resource` or
+// `resource_link` block, so also its uri, name and description, but never a resource's `blob`
+// (base64 binary), an `image` block or a block of another type. This block-aware walk
 // applies to BOTH shapes mcpContentBlocks recognises: the documented bare array, and a
-// `{ content: [...] }`-wrapped response (rewritten back into the same wrapper, only its
-// `content` field replaced). Anything else — a bare string, or any shape with no content
+// `{ content: [...] }`-wrapped response (rewritten back into the same wrapper; what stands
+// beside `content` is redacted as a whole). Anything else — a bare string, or any shape with no content
 // array at all — has no blocks to walk block-aware, so it falls back to guard-core's
 // generic redactValue over the WHOLE response instead: still shape-preserving, but
 // (unlike the block walk above) unable to know to skip an image/blob field nested inside
 // it; that tradeoff only applies to a response shape this addition doesn't recognise.
 //
 // One oversized block does NOT disable redaction for the rest of the response: each block
-// is scanned independently, so a block that aborts (truncatedScan) is left exactly as it
-// was — raw, unmodified — while every OTHER, normally-sized block in the same array is
+// is scanned independently. Of a block whose scan aborts (truncatedScan) only the text is tried
+// again; if that aborts too, the block stays as it was, while every OTHER, normally-sized block in the same array is
 // still redacted and counted. The caller emits both the "redacted N" notice (if count > 0)
 // and the "too large to scan" notice (if truncatedScan) — they are not mutually exclusive.
-function redactMcpResponse(resp: unknown, core: Core): RedactValueResult {
+const MCP_TEXT_BLOCKS = new Set<unknown>(['text', 'resource', 'resource_link']);
+function redactMcpResponse(resp: unknown, redact: Redact): Redacted {
   const blocks = mcpContentBlocks(resp);
   // Neither the bare array shape nor the { content: [...] } wrapped shape — including a
   // bare-string result. Nothing to walk block-by-block; scan the whole value generically.
-  if (!Array.isArray(resp) && blocks.length === 0) return core.redactValue(resp);
+  if (!Array.isArray(resp) && blocks.length === 0) return redact(resp);
   let count = 0;
   const labels = new Set<string>();
   let truncatedScan = false;
-  let changed = false;
+  let skipped = false;
+  const take = (r: Redacted): unknown => {
+    if (r.truncatedScan) truncatedScan = true;
+    if (r.skipped) skipped = true;
+    count += r.count;
+    for (const l of r.labels) labels.add(l);
+    return r.value;
+  };
+  // A block that is too large or too deep as a whole: at least its text is cleaned.
+  const textOnly = (block: Record<string, unknown>): unknown => {
+    if (typeof block.text === 'string') return { ...block, text: take(redact(block.text)) };
+    const res = block.resource as Record<string, unknown> | null | undefined;
+    return typeof res?.text === 'string' ? { ...block, resource: { ...res, text: take(redact(res.text)) } } : block;
+  };
   const out = blocks.map((block) => {
-    if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
-    const b = block as Record<string, unknown>;
-    if (b.type === 'text' && typeof b.text === 'string') {
-      const r = core.redactValue(b.text);
-      if (r.truncatedScan) truncatedScan = true;
-      if (r.count > 0) {
-        changed = true;
-        count += r.count;
-        for (const l of r.labels) labels.add(l);
-        return { ...b, text: r.value };
-      }
-      return block;
+    if (block && typeof block === 'object' && MCP_TEXT_BLOCKS.has((block as { type?: unknown }).type)) {
+      const r = redactAround('blob', block, redact);
+      const value = take(r);
+      return r.truncatedScan ? textOnly(block as Record<string, unknown>) : value;
     }
-    if (b.type === 'resource' && b.resource && typeof b.resource === 'object' && !Array.isArray(b.resource)) {
-      const res = b.resource as Record<string, unknown>;
-      if (typeof res.text === 'string') {
-        const r = core.redactValue(res.text);
-        if (r.truncatedScan) truncatedScan = true;
-        if (r.count > 0) {
-          changed = true;
-          count += r.count;
-          for (const l of r.labels) labels.add(l);
-          return { ...b, resource: { ...res, text: r.value } };
-        }
-      }
-      return block; // a resource with only `blob`, or no text field — nothing to scan
-    }
+    skipped = true;
     return block; // image, or any other block type — never scanned
   });
-  const rebuilt = changed ? out : blocks;
   // Preserve the original top-level shape: the bare-array response rewrites to a new
-  // array; the { content: [...] } wrapper rewrites only its content field.
-  const value = Array.isArray(resp) ? rebuilt : { ...(resp as Record<string, unknown>), content: rebuilt };
-  return { value: changed ? value : resp, count, labels: [...labels], truncatedScan };
+  // array; the { content: [...] } wrapper stays a wrapper, its keys in their order.
+  const value = Array.isArray(resp) ? out : { ...(take(redact({ ...(resp as object), content: null })) as object), content: out };
+  return { value: count > 0 ? value : resp, count, labels: [...labels], truncatedScan, skipped };
+}
+
+// Redacts everything in `resp` but the binary data under `key`, which comes back as it was.
+function redactAround(key: string, resp: unknown, redact: Redact): Redacted {
+  const kept: unknown[] = [];
+  const r = redact(JSON.parse(JSON.stringify(resp, (k, v) => k === key ? { at: kept.push(v) - 1 } : v)));
+  return { ...r, skipped: kept.length > 0, value: JSON.parse(JSON.stringify(r.value), (k, v) => k === key ? kept[v.at] : v) };
 }
 
 // Picks how to redact one tool's response. Read gets a narrower rule than the generic
-// object walk: a Read result's `type` is "text" for a text file but something else (e.g.
-// "image", carrying base64 image data at `file.base64`) for a binary read, and running the
-// generic string-leaf walk over that base64 data would corrupt it by splicing
-// `[REDACTED:...]` markers into the middle of an image. Only a text-shaped Read result is
-// scanned; anything else passes through completely untouched. The same goes for a Bash result
-// that Claude Code marks as an image (`isImage`, with the data in `stdout`).
-function redactToolResponse(tool: string, resp: unknown, core: Core): RedactValueResult {
-  if (tool.startsWith('mcp__')) return redactMcpResponse(resp, core);
-  if (tool === 'Read' && resp && typeof resp === 'object' && !Array.isArray(resp)
-    && (resp as { type?: unknown }).type !== 'text') {
-    return { value: resp, count: 0, labels: [], truncatedScan: false };
+// object walk: a Read result's `type` is "text" for a text file and "notebook" for a notebook,
+// but something else (e.g. "image", carrying base64 image data at `file.base64`) for a binary
+// read, and running the generic string-leaf walk over that base64 data would corrupt it by
+// splicing `[REDACTED:...]` markers into the middle of an image. Such a result passes through
+// completely untouched, and so does the `image` of a notebook cell's output and the `blob` of an
+// MCP resource. The same goes for a Bash result that Claude Code marks as an image (`isImage`,
+// with the data in `stdout`).
+function redactToolResponse(tool: string, resp: unknown, redact: Redact): Redacted {
+  if (tool.startsWith('mcp__')) return redactMcpResponse(resp, redact);
+  if (tool === 'ReadMcpResourceTool') return redactAround('blob', resp, redact);
+  if (tool === 'Read' && resp && typeof resp === 'object' && !Array.isArray(resp)) {
+    const { type } = resp as { type?: unknown };
+    if (type === 'notebook') return redactAround('image', resp, redact);
+    if (type !== 'text') return { value: resp, count: 0, labels: [], truncatedScan: false };
   }
   if (tool === 'Bash' && (resp as { isImage?: unknown } | null)?.isImage === true) {
     return { value: resp, count: 0, labels: [], truncatedScan: false };
   }
-  return core.redactValue(resp);
+  return redact(resp);
+}
+
+// One pass over a tool's response. With `note`, the first marker says that it is no reason
+// to rotate anything; guard-core leaves that out when the model wrote the value for this call.
+function redactPass(tool: string, input: HookInput, core: Core, note: boolean): Redacted {
+  let first = true;
+  return redactToolResponse(tool, input.tool_response, (value) => {
+    const r = core.redactValue(value, core.DEFAULT_PATTERNS, { note: note && first, input: input.tool_input });
+    if (r.count > 0) first = false; // one note for all blocks of an MCP result
+    return r;
+  });
 }
 
 // The session's project directory, from the hook input's `cwd`. Only an absolute path is
@@ -341,7 +359,10 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
   if (doRedact && isRedactTool(tool)) {
     try {
       const isMcp = tool.startsWith('mcp__');
-      const r = redactToolResponse(tool, input.tool_response, core);
+      let r = redactPass(tool, input, core, true);
+      // What was not scanned, too large or an image, may hold the secret, so nobody may say that nothing
+      // got out. guard-core knows this for one block only.
+      if ((r.truncatedScan || r.skipped) && r.count > 0) r = redactPass(tool, input, core, false);
       // Not mutually exclusive: an mcp response can have SOME blocks redacted (count > 0)
       // and ALSO one oversized block that aborted (truncatedScan) — both notices fire, and
       // the rewrite still ships whatever WAS successfully redacted. For every other tool,
