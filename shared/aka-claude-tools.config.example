@@ -160,7 +160,7 @@ CT_TRUSTED_BOOTSTRAP_URLS=""
 # Name only commands that never run what they read. Common shells, interpreters and commands
 # that run another one (bash, python3, sudo, xargs, docker, …) are ignored here, but no such
 # list is complete. It counts for the command on its own, not in or after a block or a loop,
-# or in a pipe.
+# or in a pipe, with one exception: { echo "[me]"; cat <<'EOF' … } | mytool send
 #
 # Example:
 #   CT_TEXT_COMMANDS="mytool send, notes add"
