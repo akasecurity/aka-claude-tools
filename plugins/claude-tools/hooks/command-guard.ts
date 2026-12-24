@@ -566,7 +566,7 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   }
   if (command.includes('<<') && isPluginInstall()) {
     const own = envTextCommands(env.CT_TEXT_COMMANDS);
-    textCommands = own.textCommands;
+    textCommands = [...textCommands, ...own.textCommands];
     if (own.warn) say(P + own.warn);
   }
 

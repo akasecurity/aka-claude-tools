@@ -210,7 +210,8 @@ then re-run `./install.sh` to compile it into the sidecars the hooks read at run
   yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe. Common shells,
   interpreters and commands that run another one are ignored on the list, but no such list is
   complete: name only commands that never run what they read. The plugin reads this one key from the
-  environment instead, for example from `env` in Claude Code's `settings.json`.
+  environment instead, for example from `env` in Claude Code's `settings.json`. With the kit and the plugin in
+  one profile both guards run, so set it in both places.
 - **`CT_TRUSTED_BOOTSTRAP_URLS`** (command-guard) — space-separated `https://host/path/` prefixes
   (trailing slash required; the host needs at least two labels, and path segments use only
   `A-Z a-z 0-9 . _ ~ -`, never `.` or `..`). The **only** exempted shape is `curl <-f/-s/-S in

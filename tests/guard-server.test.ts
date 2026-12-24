@@ -119,6 +119,8 @@ try {
     const before = bunStarts();
     await code(plugin, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), set);
     ok('text commands: a command without a here-document is still served', bunStarts() === before);
+    writeFileSync(join(plugin, 'lib/trusted-bootstrap.json'), '{"rules":[],"textCommands":["mytool send"]}');
+    ok('text commands: a list compiled by the installer counts below a plugins folder too', await code(plugin, note, {}) === 0);
     ok('text commands: an installed profile reads its config, not the environment', await code(live, note, set) === 2);
   }
 

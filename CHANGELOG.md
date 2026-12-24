@@ -20,8 +20,9 @@ package alone does not change a profile. For the plugin, update it.
   (`hooks/guard-server.ts`) over a unix socket in an owner-only `~/.aka-claude-tools/run/`. The answer (exit code,
   stderr, stdout) is the same as the one-shot guard's. The server runs no scan: an outbound command that gets as
   far as trufflehog runs `bun <guard>.ts` as before. So does every call without a complete answer (no server yet, no
-  perl, a stale socket, no answer within 5 seconds, a guard file changed on disk, a payload over 1 MiB). Set
-  `CT_GUARD_SERVER=0` to turn it off. leak-guard and installer-registered hooks are unchanged.
+  perl, a stale socket, no answer within 5 seconds, a guard file changed on disk, a payload over 1 MiB, a
+  here-document while `CT_TEXT_COMMANDS` is set). Set `CT_GUARD_SERVER=0` to turn it off. leak-guard and
+  installer-registered hooks are unchanged.
 - **The kit and the plugin ship trufflehog's keyword list for 3.101.0** instead of 3.100.1. With another version, run
   `aka-claude-tools keywords refresh` to keep the guards from handing trufflehog every text.
 - **`CT_TEXT_COMMANDS` names commands of your own that only take a text**, such as `mytool send`, so that a message
