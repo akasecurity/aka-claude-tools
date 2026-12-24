@@ -207,7 +207,8 @@ then re-run `./install.sh` to compile it into the sidecars the hooks read at run
 - **`CT_TEXT_COMMANDS`** (command-guard) — comma-separated commands of your own that only take a text,
   by their first words, e.g. `CT_TEXT_COMMANDS="mytool send, notes add"`. command-guard reads a
   here-document like a command unless its reader is known to only write, keep or print it; this adds
-  yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe. Common shells,
+  yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe, with one exception:
+  `{ echo "[me $(date +%H:%M)]"; cat <<'EOF' … } | mytool send`, a message with a line in front. Common shells,
   interpreters and commands that run another one are ignored on the list, but no such list is
   complete: name only commands that never run what they read. The plugin reads this one key from the
   environment instead, for example from `env` in Claude Code's `settings.json`. With the kit and the plugin in

@@ -218,7 +218,7 @@ function tokenize(cmd, depth = 0) {
       i++;
       continue;
     }
-    const m = /^(\d*>>|\d*>&|\d*>\||\d*>|&>>|&>|<<<|<<|<|\|\||\|&|\||&&|&|;)/.exec(cmd.slice(i));
+    const m = /^(\d*>>&|\d*>>|\d*>&|\d*>\||\d*>|&>>|&>|<<<|<<|<|\|\||\|&|\||&&|&|;)/.exec(cmd.slice(i));
     if (m) {
       flush();
       toks.push({ v: m[1], op: true });
@@ -332,7 +332,8 @@ var redefines = (own, named) => REDEFINES.test(own) || named.some(([first]) => {
   const name = lastPart(first).replace(/[^\w-]/g, "\\$&");
   return new RegExp(`(?<![\\w.-])${name}[ \\t]*\\([ \\t]*\\)|\\bfunction[ \\t]+${name}(?![\\w.-])`).test(own);
 });
-var isTextCommand = (c, named) => !c.otherOutput && named.some((words) => lastPart(words[0]) === lastPart(c.words[0] ?? "") && words.every((word, i) => i === 0 || c.words[i] === word));
+var PLAIN_COMMAND = /^~?[\w./+@%:-]+$/;
+var isTextCommand = (c, named) => !c.otherOutput && PLAIN_COMMAND.test(c.words[0] ?? "") && named.some((words) => lastPart(words[0]) === lastPart(c.words[0]) && words.every((word, i) => i === 0 || c.words[i] === word));
 function keepsText(c) {
   const words = runWords(c);
   if (c.words.some((w) => isAssignment(w) && /EDITOR|CONFIG|HOOK|PATH|PAGER|COMMAND/.test(w.slice(0, w.indexOf("=")))))
@@ -417,6 +418,19 @@ function soundInOldBash(text) {
   }
   return !text.includes(")");
 }
+var BLOCK_START = /^\{[ \t\n]+(?:echo "(?:[^"`\\$\n]|\$(?=\w)|\$\(date[ \w+%:./-]*\))*"[ \t]*[;\n][ \t]*)?cat[ \t]*<<[ \t]*'([\w.-]+)'[ \t]*\n/;
+var BLOCK_END = /^[ \t]*\}[ \t]*\|[ \t]*([\w./+@%:~-][\w./+@%:,=~-]*(?:[ \t]+[\w./+@%:,=~-]+)*)(?:[ \t]+2>&1)?[ \t]*(?:\|[ \t]*(?:tail|head)[ \t]+-\d+[ \t]*)?(?:$|[;\n]|&&|\|\|)/;
+function blockText(s, at, named) {
+  const start = BLOCK_START.exec(s.slice(at, at + 400));
+  if (!start)
+    return null;
+  const from = at + start[0].length;
+  const close = textEnd(s, from, { tag: start[1], tabs: false, quoted: true });
+  const end = close && BLOCK_END.exec(s.slice(close.next, close.next + 400));
+  if (!close || !end || end[0].length === 400 && close.next + 400 < s.length)
+    return null;
+  return isTextCommand({ ...newCommand(), words: end[1].split(/[ \t]+/) }, named) ? { text: [from, close.end], next: close.next } : null;
+}
 function textArgument(s, at) {
   const m = /^\$\(\s*cat\s+<<(-?)[ \t]*(?:'([\w.-]+)'|"([\w.-]+)"|([\w.-]+))[ \t]*\n/.exec(s.slice(at, at + 200));
   if (!m)
@@ -496,6 +510,7 @@ function strip(s, programs, named) {
       if (ch !== "`" && /^\$\(\s*cat\s+<</.test(s.slice(i, i + 40)) && --budget < 0)
         return stay();
       if (arg) {
+        runsExpansion();
         args.push({ command: c, text: arg.text, quoted: arg.quoted });
         word += "\x00";
         has = true;
@@ -550,8 +565,10 @@ function strip(s, programs, named) {
       const ansi = ch === "$";
       i += ansi ? 2 : 1;
       while (i < s.length && s[i] !== "'") {
-        if (ansi && s[i] === "\\")
+        if (ansi && s[i] === "\\") {
+          runsExpansion();
           i++;
+        }
         word += s[i] ?? "";
         i++;
       }
@@ -631,9 +648,24 @@ function strip(s, programs, named) {
       i += (tabs ? 3 : 2) + tag[0].length;
       continue;
     }
-    const op = /^(?:<<<|&>>?|>>|>&|>\||<&|<>|>|<|\|\||\|&|\||&&|;;&?|;&|&|;|\(|\))/.exec(s.slice(i, i + 3));
+    if (ch === "{" && named.length && !compound && !has && !redirect && !c.words.length && !c.toFile && !c.otherOutput && !args.length && !line.some((command) => command.docs.length)) {
+      const block = blockText(s, i, named);
+      if (block && --budget < 0)
+        return stay();
+      if (block) {
+        leaveOut(block.text[0], block.next, "");
+        compound = true;
+        c = newCommand();
+        line = [c];
+        i = block.next;
+        continue;
+      }
+    }
+    const op = /^(?:<<<|&>>?|>>&|>>|>&|>\||<&|<>|>|<|\|\||\|&|\||&&|;;&?|;&|&|;|\(|\))/.exec(s.slice(i, i + 3));
     if (op) {
       const o = op[0];
+      if (o.includes(">") && /^(?:\\\n)*(?:[!|]|$)/.test(s.slice(i + o.length, i + o.length + 40)))
+        return stay();
       if (/[<>]/.test(o)) {
         const fd = /^\d+$/.test(word) && has ? word : "";
         if (/^\{\w+\}$/.test(word))
@@ -903,7 +935,11 @@ function detectSearchExec(toks) {
 }
 function detectStartupWrite(toks) {
   for (let i = 0;i < toks.length - 1; i++) {
-    if (toks[i].op && toks[i].v.includes(">") && !toks[i + 1].op && isStartupFile(toks[i + 1].v))
+    if (!toks[i].op || !toks[i].v.includes(">"))
+      continue;
+    const mark = toks[i + 1].op ? toks[i + 1].v === "|" : toks[i + 1].v === "!";
+    const target = toks[mark ? i + 2 : i + 1];
+    if (target && !target.op && isStartupFile(target.v.replace(/^!/, "")))
       return true;
   }
   let cur = [];
@@ -1142,12 +1178,12 @@ import { isAbsolute, join as join2 } from "path";
 var REFINED_KEYWORDS = {
   "https://": /https?:\/\/\S{0,60}:\S{3,60}@/i,
   "http://": /https?:\/\/\S{0,60}:\S{3,60}@/i,
-  github: /[a-zA-Z0-9]{20}|[0-9]{6}|-----BEGIN RSA PRIVATE KEY-----/,
-  gh: /[0-9a-f]{40}/,
+  github: /github(?:_?(?:token|secret|key|api|pat))?[\s\S]{0,40}?(?:[0-9a-f]{40}|-----BEGIN RSA PRIVATE KEY-----)/iu,
+  gh: /gh_?(?:token|secret|key|api|pat)[\s\S]{0,40}?[0-9a-f]{40}/iu,
   npm: /[0-9Aa-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/,
   dm: /vf\.(?:(?:dm|ws)\.)?[a-f0-9]{24}\.[a-z0-9]{16}/i,
   vf: /vf\.(?:(?:dm|ws)\.)?[a-f0-9]{24}\.[a-z0-9]{16}/i,
-  sid: /AC[0-9a-f]{32}|[0-9a-f]{32}/,
+  sid: /AC[0-9a-f]{32}/,
   "-us": /[0-9a-f]{32}-us[0-9]{1,2}/,
   "st.": /st\.[0-9a-f]{8}-[0-9a-f]{4}-/,
   rev: /[0-9a-zA-Z/+]{27}=/,

@@ -8,6 +8,22 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.6.2] Fewer messages are stopped by mistake
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
+### Changed
+- **A message built in a block is left alone when it goes into a command named in `CT_TEXT_COMMANDS`:**
+  `{ echo "[me $(date +%H:%M)]"; cat <<'EOF' … } | mytool send`. Only this shape counts: at most one `echo`, one `cat` with
+  its tag in quotes, and nothing behind the command but `tail` or `head`.
+- **The guards start trufflehog less often:** a commit id next to `gh`, `github` or `sid` no longer starts a scan.
+
+### Fixed
+- **The text for a shell could pass unchecked in unusual forms of a command:** in zsh after `>! cat bash <<'EOF'`, and with
+  a name in `CT_TEXT_COMMANDS` also when another first word only ended in that name, such as `A=/opt/mytool bash <<'EOF'`.
+- **zsh's `>! ~/.zshrc` and `>>| ~/.zshrc` count as writes to a startup file.** They were not recognized before.
+
 ## [0.6.1] Here-documents are read more strictly
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
@@ -536,7 +552,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
