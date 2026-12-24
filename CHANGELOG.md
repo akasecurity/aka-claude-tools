@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.6.1] Here-documents are read more strictly
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 ### Changed
 - **Three of the plugin's guards are answered by a resident guard server.** command-guard, mcp-guard and post-guard no
   longer start bun and load the guard for every tool call: the plugin launcher hands the call to a small
@@ -27,9 +32,9 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 - **command-guard reads here-documents more strictly.** The text of one is checked like a command unless its reader only
   writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. **If you have a command of your
   own that takes a message this way,** a message that mentions a dangerous command can be blocked now where it was not
-  before: name the command in `CT_TEXT_COMMANDS`. That setting needs the full kit. When it names an outbound tool,
-  the text of a Python program is scanned for secrets, and so is one that the same command sends away, for example with
-  `git push`, `gh`, `scp` or `ssh`.
+  before: name the command in `CT_TEXT_COMMANDS`. That setting needs the full kit. The text of a
+  Python program is scanned for secrets when it names an outbound tool, and so is a text that the same command sends
+  away, for example with `git push`, `gh`, `scp` or `ssh`.
 - **prompt-guard no longer warns about encoded text that only holds a word such as `bash`, `curl` or `example.sh`.** It
   now looks for the shape of a command, such as a pipe into a shell or `bash -c`, and names less than before.
 
@@ -530,7 +535,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.6...v0.5.7
