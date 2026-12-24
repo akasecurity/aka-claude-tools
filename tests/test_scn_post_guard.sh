@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # post-guard: the PostToolUse redaction + injection-marker hook on tool OUTPUT
-# (WebFetch|WebSearch|Read|mcp__.*). A sandbox copy of config/hooks — never the repo's
+# (Bash|WebFetch|WebSearch|Read|mcp__.*). A sandbox copy of config/hooks — never the repo's
 # own — checks, using the real captured fixtures (tests/fixtures/posttooluse/*.json) for
 # every tool shape:
 #   - a clean fixture produces no stdout, no stderr
@@ -13,7 +13,7 @@
 #     exit 0 is dropped by Claude Code), sharing ONE JSON object with the redaction
 #     rewrite when both apply to the same event; an injection marker additionally lands
 #     in `hookSpecificOutput.additionalContext` so the model itself is warned
-#   - the ai-tc deferral (Read/WebFetch skip redaction, WebSearch/mcp don't)
+#   - the ai-tc deferral (Bash/Read/WebFetch skip redaction, WebSearch/mcp don't)
 #   - an injection marker in fetched/searched/MCP content (Read is exempt)
 # plus dedicated regression cases:
 #   - a non-array mcp tool_response (a bare string, or a { content: [...] } wrapper)
@@ -119,16 +119,19 @@ GHP='ghp_0123456789abcdefghij0123456789ABCD'
 # jq mask expressions: the ONE field each fixture's injected secret lives in, per
 # tests/fixtures/posttooluse/README.md's field map. Applied identically to the pre-hook
 # and post-hook tool_response so everything OUTSIDE that field must match byte-for-byte.
+MASK_BASH='.stdout = "MASKED"'
 MASK_READ='.file.content = "MASKED"'
 MASK_WEBFETCH='.result = "MASKED"'
 MASK_WEBSEARCH='.results[1] = "MASKED"'
 MASK_MCP='.[0].text = "MASKED"'
 
+bash_fixture="$(cat "$FIXDIR/Bash.json")"
 read_fixture="$(cat "$FIXDIR/Read.json")"
 webfetch_fixture="$(cat "$FIXDIR/WebFetch.json")"
 websearch_fixture="$(cat "$FIXDIR/WebSearch.json")"
 mcp_fixture="$(cat "$FIXDIR/mcp.json")"
 
+bash_secret="$(jq -c --arg s "$GHP" '.tool_response.stdout += (" " + $s)' <<<"$bash_fixture")"
 read_secret="$(jq -c --arg s "$GHP" '.tool_response.file.content += (" " + $s)' <<<"$read_fixture")"
 webfetch_secret="$(jq -c --arg s "$GHP" '.tool_response.result += (" " + $s)' <<<"$webfetch_fixture")"
 websearch_secret="$(jq -c --arg s "$GHP" '.tool_response.results[1] += (" " + $s)' <<<"$websearch_fixture")"
@@ -139,13 +142,14 @@ webfetch_injection="$(jq -c --arg t "$INJECT" '.tool_response.result = $t' <<<"$
 websearch_injection_synopsis="$(jq -c --arg t "$INJECT" '.tool_response.results[1] = $t' <<<"$websearch_fixture")"
 websearch_injection_title="$(jq -c --arg t "$INJECT" '.tool_response.results[0].content[0].title = $t' <<<"$websearch_fixture")"
 mcp_injection="$(jq -c --arg t "$INJECT" '.tool_response[0].text = $t' <<<"$mcp_fixture")"
+bash_injection="$(jq -c --arg t "$INJECT" '.tool_response.stdout = $t' <<<"$bash_fixture")"
 read_injection="$(jq -c --arg t "$INJECT" '.tool_response.file.content = $t' <<<"$read_fixture")"
 
-other_tool='{"tool_name":"Bash","tool_response":{"stdout":"hi"}}'
+other_tool='{"tool_name":"Glob","tool_response":{"filenames":["ghp_0123456789abcdefghij0123456789ABCD"]}}'
 
 echo "clean fixtures (real captures, unmodified): no stdout, no stderr:"
 h="$(fresh_hooks clean)"
-for fx in "$read_fixture" "$webfetch_fixture" "$websearch_fixture" "$mcp_fixture"; do
+for fx in "$bash_fixture" "$read_fixture" "$webfetch_fixture" "$websearch_fixture" "$mcp_fixture"; do
   expect_exit "clean fixture: exit 0" 0 "$h" "$fx"
   expect_no_stdout "clean fixture: no stdout"
   expect_no_err "clean fixture: no notice" "post-guard:"
@@ -155,6 +159,7 @@ expect_no_stdout "non-scanned tool: no stdout"
 expect_no_err "non-scanned tool: no stderr" "post-guard:"
 
 echo "redaction: whole-shape structural match against the real fixture, text field masked:"
+expect_structural_redact "Bash secret"      "$h" "$bash_secret"      "$MASK_BASH"      "updatedToolOutput"
 expect_structural_redact "Read secret"      "$h" "$read_secret"      "$MASK_READ"      "updatedToolOutput"
 expect_structural_redact "WebFetch secret"  "$h" "$webfetch_secret"  "$MASK_WEBFETCH"  "updatedToolOutput"
 expect_structural_redact "WebSearch secret" "$h" "$websearch_secret" "$MASK_WEBSEARCH" "updatedToolOutput"
@@ -199,6 +204,8 @@ expect_injection_stdout "mcp injection: systemMessage + additionalContext on std
 expect_exit "Read injection: exit 0" 0 "$h" "$read_injection"
 expect_no_err "Read is exempt from injection scanning" "prompt-injection marker"
 expect_no_stdout "Read injection: no stdout at all (exempt, and nothing else to report)"
+expect_exit "Bash injection: exit 0" 0 "$h" "$bash_injection"
+expect_no_stdout "Bash is exempt from injection scanning too"
 
 echo "combined: a redaction AND an injection marker on the same event share ONE stdout JSON object:"
 mcp_secret_and_injection="$(jq -c --arg s "$GHP" --arg t "$INJECT" \
@@ -227,6 +234,8 @@ expect_err "WebSearch injection (title): stderr notice" "post-guard: output cont
 
 echo "ai-tc present: Read/WebFetch defer, WebSearch/mcp still redact; injection always runs:"
 ha="$(fresh_hooks clean-aitc)"; aitc_stub "$tmp/clean-aitc"
+expect_exit "Bash + ai-tc: exit 0" 0 "$ha" "$bash_secret"
+expect_no_stdout "Bash + ai-tc: no redaction (ai-tc covers Bash)"
 expect_exit "Read + ai-tc: exit 0" 0 "$ha" "$read_secret"
 expect_no_stdout "Read + ai-tc: no redaction (ai-tc covers Read)"
 expect_exit "WebFetch + ai-tc: exit 0" 0 "$ha" "$webfetch_secret"
@@ -319,6 +328,11 @@ run "$h" "$read_image"
 [ "$GOT" = 0 ] && echo "  ok   Read image response: exit 0" || { echo "  FAIL Read image response: exit $GOT"; fails=$((fails+1)); }
 expect_no_stdout "Read image response: no rewrite (file.base64 is never scanned)"
 expect_no_err "Read image response: no redact notice" "post-guard: redacted"
+
+echo "a Bash result that is an image is never scanned, so it can't be corrupted:"
+bash_image="$(jq -c --arg s "$GHP" '.tool_response.stdout = ("data:image/png;base64," + $s) | .tool_response.isImage = true' <<<"$bash_fixture")"
+expect_exit "Bash image response: exit 0" 0 "$h" "$bash_image"
+expect_no_stdout "Bash image response: no rewrite"
 
 echo "large output (Read, real fixture content extended): aborts the scan, no rewrite, truncated notice on both channels:"
 big="$tmp/big.json"

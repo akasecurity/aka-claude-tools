@@ -537,7 +537,7 @@ _AKA_HOOK_JQ_DEFS='
 # entry would now FAIL the SUBSET INVARIANT (no live additions.json hook ends in leak-guard.sh).
 # The build_superseded_add machinery below remains for a FUTURE matcher-only broadening (a hook
 # whose FILE NAME is unchanged across the broadening); add an entry then.
-AKA_SUPERSEDED_MATCHERS='[{"hook":"leak-guard.ts","matcher":"WebSearch|WebFetch|mcp__searxng__"}]'
+AKA_SUPERSEDED_MATCHERS='[{"hook":"leak-guard.ts","matcher":"WebSearch|WebFetch|mcp__searxng__"},{"hook":"post-guard.ts","matcher":"WebFetch|WebSearch|Read|mcp__.*"}]'
 
 # build_superseded_add <add-json> → a SYNTHETIC add (JSON on stdout, or {} if none apply)
 # Maps the kit's real registrations (<add-json> — exactly what is registered THIS run) onto

@@ -89,6 +89,14 @@ if command -v bun >/dev/null 2>&1; then
   inst; assert_eq "upgrade install exits 0" "0" "$?"
   assert_eq "old exact matcher rewritten to the prefix matcher" "1" "$(jq --arg n "$NEWM" '[.hooks.PreToolUse[]|select(.matcher==$n)]|length' "$P3/settings.json")"
   assert_eq "no reg left on the old exact matcher" "0" "$(jq --arg o "$OLDM" '[.hooks.PreToolUse[]|select(.matcher==$o)]|length' "$P3/settings.json")"
+
+  # post-guard learned shell output: its old matcher (PostToolUse) moves to the one with Bash.
+  SB4="$(sandbox)"; touch "$SB4/.bashrc"; P4="$SB4/.claude-aka"; mkdir -p "$P4"
+  inst4() { CT_ADDITIONS="secure-settings post-guard" SHELL=/bin/bash HOME="$SB4" bash "$REPO_ROOT/install.sh" --defaults --no-auth-inherit >"$SB4/log" 2>&1; }
+  posts() { jq -c '[.hooks.PostToolUse[]|.matcher]' "$P4/settings.json"; }
+  inst4; assert_eq "post-guard: fresh install covers Bash" '["Bash|WebFetch|WebSearch|Read|mcp__.*"]' "$(posts)"
+  jq '.hooks.PostToolUse[0].matcher = "WebFetch|WebSearch|Read|mcp__.*"' "$P4/settings.json" > "$SB4/s.json" && mv "$SB4/s.json" "$P4/settings.json"
+  inst4; assert_eq "post-guard: an old profile gets the new matcher, once" '["Bash|WebFetch|WebSearch|Read|mcp__.*"]' "$(posts)"
 fi
 
 t_summary

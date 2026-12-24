@@ -3079,9 +3079,11 @@ function extendPemBodyFallback(text, headerEnd, capEnd) {
     pos++;
   let blanksSeen = 0;
   while (pos < capEnd) {
-    const nl = text.indexOf(`
+    let nl = text.indexOf(`
 `, pos);
-    if (nl === -1 || nl >= capEnd)
+    if (nl === -1 && text.length <= capEnd)
+      nl = text.length;
+    if (nl === -1 || nl >= capEnd && nl !== text.length)
       break;
     let line = text.slice(pos, nl);
     if (line.endsWith("\r"))
@@ -3092,9 +3094,64 @@ function extendPemBodyFallback(text, headerEnd, capEnd) {
     } else if (!PEM_BODY_LINE.test(line) && !PEM_HEADER_LINE.test(line)) {
       break;
     }
-    pos = nl + 1;
+    pos = Math.min(nl + 1, text.length);
   }
   return pos;
+}
+var FRONT_MAX = 120;
+var KEY_MIN = 32;
+var COLOR = /\x1b\[[0-9;]*[mK]/g;
+var LINE_REST = /^[^A-Za-z0-9\n]{0,12}$/;
+function frontOf(text, start) {
+  const from = Math.max(0, start - FRONT_MAX);
+  const before = text.slice(from, start), nl = before.lastIndexOf(`
+`);
+  if (nl === -1 && from > 0)
+    return null;
+  const front = before.slice(nl + 1).replace(COLOR, "");
+  return front.replace(/\d+|\s+|[^\d\s]/g, (p) => /\d/.test(p) ? "\\d+(?!\\d)" : /\s/.test(p) ? "\\s+(?!\\s)" : p === ":" || p === "-" ? "[:-]" : p.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+}
+function extendPemBodyBehindFronts(text, start, headerEnd, capEnd, firstMin) {
+  const eol = text.slice(headerEnd, headerEnd + 40).indexOf(`
+`);
+  if (eol === -1 || !LINE_REST.test(text.slice(headerEnd, headerEnd + eol).replace(COLOR, "")))
+    return headerEnd;
+  const front = frontOf(text, start);
+  if (front === null)
+    return headerEnd;
+  const keyLine = new RegExp(`^${front}([A-Za-z0-9+/]*={0,2})(["',;\\\\]{0,4}\\s*)$`);
+  const headerLine = new RegExp(`^${front}(?:Proc-Type|DEK-Info):`);
+  let end = headerEnd, pos = headerEnd + eol + 1, first = 0, total = 0;
+  for (let before = 0;pos < capEnd; ) {
+    let nl = text.indexOf(`
+`, pos);
+    if (nl === -1 && text.length <= capEnd)
+      nl = text.length;
+    if (nl === -1 || nl > capEnd)
+      break;
+    const raw = text.slice(pos, nl), line = raw.replace(COLOR, ""), m = keyLine.exec(line);
+    if (!first && before < 4 && (m ? m[1] === "" : headerLine.test(line)))
+      before++;
+    else if (!m || m[1].length < (first ? 1 : firstMin) || first && m[1].length > first)
+      break;
+    else {
+      end = line === raw ? nl - m[2].length : nl;
+      first ||= m[1].length;
+      total += m[1].length;
+      if (m[1].length < first)
+        break;
+    }
+    pos = nl + 1;
+  }
+  return total >= KEY_MIN ? end : headerEnd;
+}
+var PEM_BODY_ESCAPED = /(?:(?:\\r)?\\n[A-Za-z0-9+/=]*)+/y;
+function extendPemBodyEscaped(text, headerEnd, capEnd) {
+  if (text[headerEnd] !== "\\")
+    return headerEnd;
+  PEM_BODY_ESCAPED.lastIndex = headerEnd;
+  const m = PEM_BODY_ESCAPED.exec(text);
+  return m ? Math.min(headerEnd + m[0].length, capEnd) : headerEnd;
 }
 var PEM_FOOTER_GLOBAL = /-----END ([A-Z0-9 ]*)PRIVATE KEY-----/g;
 var PEM_MAX_HEADERS = 1e4;
@@ -3131,23 +3188,68 @@ function extendPemBlock(text, start, headerEnd, matchText, footerEnds) {
     if (ends) {
       const end = lastAtMost(ends, capEnd);
       if (end !== -1 && end - footerLen >= headerEnd)
-        return end;
+        return { end, bodyEnd: end - footerLen };
     }
   }
-  return extendPemBodyFallback(text, headerEnd, capEnd);
+  const end = Math.max(extendPemBodyFallback(text, headerEnd, capEnd), extendPemBodyBehindFronts(text, start, headerEnd, capEnd, KEY_MIN), extendPemBodyEscaped(text, headerEnd, capEnd));
+  return { end, bodyEnd: end };
+}
+var KEY_RUN = /[A-Za-z0-9][A-Za-z0-9+/]{15,}/g;
+var KEY_NEXT = /^(?:\\[rnt]|[^A-Za-z0-9]){0,40}[A-Za-z0-9][A-Za-z0-9+/]{15,}/;
+var BASE64_ONLY = /^[A-Za-z0-9+/=]*$/;
+function keyFollows(text, start, headerEnd, bodyEnd, runs) {
+  if (KEY_NEXT.test(text.slice(headerEnd, headerEnd + 100)))
+    return true;
+  let lo = 0, hi = runs.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (runs[mid] < headerEnd)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo < runs.length && runs[lo] + 16 <= bodyEnd)
+    return true;
+  const lines = text.slice(headerEnd, Math.min(bodyEnd, headerEnd + 2000)).split("-----", 1)[0].split(/\n|\\[rn]/).map((l) => l.trim());
+  if (lines.every((l) => BASE64_ONLY.test(l)) && lines.join("").length >= KEY_MIN)
+    return true;
+  return extendPemBodyBehindFronts(text, start, headerEnd, bodyEnd, 8) > headerEnd;
+}
+var PUBLIC_KEY = /(?:(?<![\w+/.=-])|(?<=(?<![\w+/.=-])[A-Za-z_]\w{0,23}=))ssh-(rsa|ed25519|dss) (AAAA[A-Za-z0-9+/]+)={0,3}(?![\w+/=-]|\.+[\w/-])/y;
+var PUBLIC_KEY_PARTS = { rsa: 3, ed25519: 2, dss: 5 };
+function isPublicKey(text, start) {
+  PUBLIC_KEY.lastIndex = start;
+  const m = PUBLIC_KEY.exec(text);
+  if (!m || m[2].length > 8192)
+    return false;
+  const bytes = atob(m[2].length % 4 === 1 ? m[2].slice(0, -1) : m[2]);
+  const byte = (i) => bytes.charCodeAt(i);
+  let at = 0;
+  for (let part = 0;part < PUBLIC_KEY_PARTS[m[1]]; part++) {
+    if (at + 4 > bytes.length)
+      return true;
+    at += 4 + byte(at) * 2 ** 24 + byte(at + 1) * 2 ** 16 + byte(at + 2) * 2 ** 8 + byte(at + 3);
+  }
+  return bytes.length <= at;
 }
 function collectRawMatches(text, patterns) {
   const out = [];
   let footerEnds;
+  let keyRuns;
   let pemHeaders = 0;
   for (const [re, label] of globalCreds(patterns)) {
     for (const m of text.matchAll(re)) {
+      if (isPublicKey(text, m.index))
+        continue;
       const start = m.index;
       const headerEnd = start + m[0].length;
       if (PEM_HEADER.test(m[0])) {
         footerEnds ??= footerEndsByType(text);
         const lookup = ++pemHeaders <= PEM_MAX_HEADERS ? footerEnds : null;
-        out.push({ start, end: extendPemBlock(text, start, headerEnd, m[0], lookup), label, rightNoExtend: true });
+        const { end, bodyEnd } = extendPemBlock(text, start, headerEnd, m[0], lookup);
+        keyRuns ??= Array.from(text.matchAll(KEY_RUN), (r) => r.index);
+        if (keyFollows(text, start, headerEnd, bodyEnd, keyRuns))
+          out.push({ start, end, label, rightNoExtend: true });
       } else {
         out.push({ start, end: headerEnd, label });
       }
