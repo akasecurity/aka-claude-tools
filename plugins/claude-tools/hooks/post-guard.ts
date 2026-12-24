@@ -1,16 +1,16 @@
 #!/usr/bin/env bun
 // aka-claude-tools:managed-hook — installer-owned; auto-removed on upgrade if renamed/retired. Safe to delete.
 /**
- * post-guard.ts — PostToolUse hook for tool OUTPUT (matcher WebFetch|WebSearch|Read|mcp__.*).
+ * post-guard.ts — PostToolUse hook for tool OUTPUT (matcher Bash|WebFetch|WebSearch|Read|mcp__.*).
  * bun is a hard dependency of this addition (see install.sh). Two independent passes over a
  * finished tool call's result, before the model reads it:
  *
  *   - Redaction: replaces credential-shaped values (guard-core's redactValue, the same shared
  *     pattern set every other guard in this kit reads) in the tool's response, and rewrites
  *     the response in its ORIGINAL shape via the Claude Code PostToolUse hook fields
- *     (`updatedToolOutput` for Read/WebFetch/WebSearch, `updatedMCPToolOutput` for `mcp__*`).
+ *     (`updatedToolOutput` for Bash/Read/WebFetch/WebSearch, `updatedMCPToolOutput` for `mcp__*`).
  *     Skipped for a tool ai-tc's own PostToolUse hook already covers in this profile — under
- *     Claude Code that's Read and WebFetch (see guard-core's coexistencePolicy/redactOutput);
+ *     Claude Code that's Bash, Read and WebFetch (see guard-core's coexistencePolicy/redactOutput);
  *     WebSearch and every `mcp__*` tool are never covered there, so this hook keeps redacting
  *     them regardless of ai-tc.
  *   - Injection-marker warning: a heads-up, never a block, when fetched, searched, or
@@ -19,6 +19,10 @@
  *     WebFetch, WebSearch and MCP output regardless of ai-tc's presence (this is a warning, not
  *     an output rewrite ai-tc already does). Read output is not scanned for injection markers:
  *     a local file the agent chose to read is not untrusted external content the same way.
+ *     Neither is Bash output.
+ *
+ * A Bash command that fails (non-zero exit) fires PostToolUseFailure instead, whose text no
+ * hook can replace, so a secret in the output of a failed command is not redacted.
  *
  * An MCP content block is scanned by both passes when it carries text: a `{ type: "text",
  * text }` block's own text, or a `{ type: "resource", resource: { text } }` embedded
@@ -69,7 +73,7 @@ const REDACT_FAIL_MSG = P + 'redaction failed — this output was not fully chec
 const INJECTION_FAIL_MSG = P + 'injection scan failed — this output was not fully checked for injection markers.';
 
 // Tools this hook redacts output for. mcp__* is matched by prefix, not listed here.
-const REDACT_TOOLS = new Set(['Read', 'WebFetch', 'WebSearch']);
+const REDACT_TOOLS = new Set(['Bash', 'Read', 'WebFetch', 'WebSearch']);
 function isRedactTool(tool: string): boolean {
   return REDACT_TOOLS.has(tool) || tool.startsWith('mcp__');
 }
@@ -214,11 +218,15 @@ function redactMcpResponse(resp: unknown, core: Core): RedactValueResult {
 // "image", carrying base64 image data at `file.base64`) for a binary read, and running the
 // generic string-leaf walk over that base64 data would corrupt it by splicing
 // `[REDACTED:...]` markers into the middle of an image. Only a text-shaped Read result is
-// scanned; anything else passes through completely untouched.
+// scanned; anything else passes through completely untouched. The same goes for a Bash result
+// that Claude Code marks as an image (`isImage`, with the data in `stdout`).
 function redactToolResponse(tool: string, resp: unknown, core: Core): RedactValueResult {
   if (tool.startsWith('mcp__')) return redactMcpResponse(resp, core);
   if (tool === 'Read' && resp && typeof resp === 'object' && !Array.isArray(resp)
     && (resp as { type?: unknown }).type !== 'text') {
+    return { value: resp, count: 0, labels: [], truncatedScan: false };
+  }
+  if (tool === 'Bash' && (resp as { isImage?: unknown } | null)?.isImage === true) {
     return { value: resp, count: 0, labels: [], truncatedScan: false };
   }
   return core.redactValue(resp);

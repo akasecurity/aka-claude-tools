@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Added
+- **post-guard also cleans what a shell command prints.** A key or token in the output of a command is replaced before the
+  model reads it, as in the output of the other tools. Not covered: the output of a command that fails, because Claude Code
+  lets no hook replace it. With ai-tc installed, it is left to ai-tc.
+
 ## [0.6.2] Fewer messages are stopped by mistake
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the

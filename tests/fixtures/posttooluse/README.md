@@ -16,6 +16,9 @@ tool_use_id, duration_ms
 
 ## Where the text lives, per tool
 
+- **Bash** (`Bash.json`) — `tool_response` is an object: `{ stdout, stderr, interrupted, isImage,
+  noOutputExpected }`. What a command writes to stderr was in `stdout` too in the captures. A command
+  that fails fires `PostToolUseFailure` instead, with the text in `error`, and no hook output replaces it.
 - **Read** (`Read.json`) — `tool_response` is an object: `{ type: "text", file: { filePath,
   content, numLines, startLine, totalLines } }`. The file text is at
   `tool_response.file.content`, a plain string.
@@ -46,8 +49,9 @@ Hook JSON Output section of `claude --help`'s embedded hooks reference):
 
 > Replaces the tool output before it is sent to the model
 
-That is `hookSpecificOutput.updatedToolOutput` — a string, and it is the field to use for
-all built-in tools (`Read`, `WebFetch`, `WebSearch`, `Bash`, ...).
+That is `hookSpecificOutput.updatedToolOutput`, and it is the field to use for all built-in tools
+(`Read`, `WebFetch`, `WebSearch`, `Bash`, ...). It takes the tool's own output shape: for `Bash`, an object
+replaced the output on 2.1.357 and a plain string was ignored.
 
 > Replaces the output for MCP tools only. Prefer updatedToolOutput, which works for all
 > tools
@@ -66,7 +70,7 @@ also carry `hookEventName: "PostToolUse"`, per the binary's own hooks reference:
 }
 ```
 
-Practical reading for a post-guard hook: return `updatedToolOutput` for `Read`, `WebFetch`,
+Practical reading for a post-guard hook: return `updatedToolOutput` for `Bash`, `Read`, `WebFetch`,
 and `WebSearch`; for `mcp__*` tools, `updatedMCPToolOutput` is the one that actually
 replaces the array-shaped `tool_response` shown above. If a hook returns an
 `updatedToolOutput` whose shape doesn't match the tool's real output shape, the binary
