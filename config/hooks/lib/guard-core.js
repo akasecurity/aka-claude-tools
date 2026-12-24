@@ -138,6 +138,11 @@ function tokenize(cmd, depth = 0) {
         i++;
       continue;
     }
+    if (c === "\\" && cmd[i + 1] === `
+`) {
+      i += 2;
+      continue;
+    }
     if (c === "\\" && i + 1 < n) {
       word += cmd[i + 1];
       has = true;
@@ -157,6 +162,11 @@ function tokenize(cmd, depth = 0) {
     if (c === '"') {
       i++;
       while (i < n && cmd[i] !== '"') {
+        if (cmd[i] === "\\" && cmd[i + 1] === `
+`) {
+          i += 2;
+          continue;
+        }
         if (cmd[i] === "\\" && i + 1 < n) {
           word += cmd[i + 1];
           has = true;
@@ -299,6 +309,369 @@ function bootstrapExempt(command, toks, rules) {
     url = a;
   }
   return url !== null && urlAllowed(url, valid);
+}
+
+// src/shell/heredoc.ts
+var LANGUAGE = /^python[\d.]*$/;
+var REDEFINED = /\b(?:cat|tee|git|gh|python[\d.]*)[ \t]*\([ \t]*\)|\bfunction[ \t]+(?:cat|tee|git|gh|python)/;
+var COMPOUND = new Set(["{", "}", "(", ")", "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "case", "esac", "select", "function", "exec", "!", "time", "coproc"]);
+var STARTS_COMMAND = new Set(["{", "then", "do", "else", "if", "elif", "while", "until", "!", "time"]);
+var newCommand = () => ({ words: [], known: true, docs: [], toFile: 0, otherOutput: false, piped: false });
+function runWords(c) {
+  let i = 0;
+  while (i < c.words.length && (STARTS_COMMAND.has(c.words[i]) || /^[A-Za-z_]\w*=/.test(c.words[i]) || c.words[i] === "sudo"))
+    i++;
+  return c.words.slice(i);
+}
+var isAssignment = (w) => w.includes("=") && /^\w+\+?$/.test(w.slice(0, w.indexOf("=")));
+var RUNS_TEXT = /^(?:-.*|(?:ba|z|da|k|mk|rba|ya|a|c|tc|fi|pw|tcl|wi)?sh[-\d.]*|nu|busybox|ssh|mosh|eval|source|\.|exec|env|sudo|su|doas|chroot|xargs|nohup|setsid|stdbuf|caffeinate|script|tmux|screen|watch|nice|time|timeout|command|builtin|rtk|docker|podman|kubectl|(?:python|pypy|perl|ruby|php|lua|node|nodejs)[-\d.]*|irb|bunx?|deno|npm|npx|pnpm|yarn|tsx|ts-node|uvx?|rscript|r|julia|osascript|expect|[gmn]?awk|g?sed|g?make|parallel|at|batch|crontab|psql|mysql|sqlite3)$/i;
+var lastPart = (path) => path.slice(path.lastIndexOf("/") + 1);
+var textCommands = (named) => (Array.isArray(named) ? named : []).filter((entry) => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim().split(/\s+/)).filter((words) => !words.some((w) => RUNS_TEXT.test(lastPart(w))));
+var REDEFINES = /\bBASH_ENV\b|\bENV\+?=|(?:^|[\s;&|'"])(?:alias|hash)\s|\b(?:functions|aliases|commands)\[/;
+var redefines = (own, named) => REDEFINES.test(own) || named.some(([first]) => {
+  const name = lastPart(first).replace(/[^\w-]/g, "\\$&");
+  return new RegExp(`(?<![\\w.-])${name}[ \\t]*\\([ \\t]*\\)|\\bfunction[ \\t]+${name}(?![\\w.-])`).test(own);
+});
+var isTextCommand = (c, named) => !c.otherOutput && named.some((words) => lastPart(words[0]) === lastPart(c.words[0] ?? "") && words.every((word, i) => i === 0 || c.words[i] === word));
+function keepsText(c) {
+  const words = runWords(c);
+  if (c.words.some((w) => isAssignment(w) && /EDITOR|CONFIG|HOOK|PATH|PAGER|COMMAND/.test(w.slice(0, w.indexOf("=")))))
+    return false;
+  if (words[0] === "git") {
+    let i = 1;
+    while (words[i] === "-C" || words[i] === "-c")
+      i += 2;
+    return ["commit", "tag", "notes"].includes(words[i] ?? "") && !words.slice(1, i).some((w) => /alias\.|editor|hook|gpg|command/i.test(w));
+  }
+  return words[0] === "gh" && ["pr", "issue", "release"].includes(words[1] ?? "") && ["create", "edit", "comment", "review"].includes(words[2] ?? "");
+}
+function readsText(c, compound, programs, named) {
+  if (!c.known || c.otherOutput)
+    return false;
+  const words = runWords(c);
+  const name = (words[0] ?? "").replace(/^\/(?:usr\/)?bin\//, "");
+  if (c.piped)
+    return false;
+  if (keepsText(c) || !compound && isTextCommand(c, named))
+    return true;
+  if (LANGUAGE.test(name)) {
+    const dash = words.indexOf("-");
+    return !programs && !compound && words.slice(1, dash < 0 ? undefined : dash).every((w) => /^-[IBuEsS]+$/.test(w));
+  }
+  if (name === "cat")
+    return c.toFile === 1 || c.toFile === 0 && !compound;
+  return name === "tee" && (c.toFile === 1 || c.toFile === 0 && !compound);
+}
+function balanced(inner) {
+  if (/\bcase\b|<<|\$\{(?!\w+\})/.test(inner))
+    return false;
+  let depth = 0;
+  for (const ch of inner.replace(/"(?:[^"\\`$]|\$\w)*"|'[^']*'/g, "")) {
+    if (`'"\\#`.includes(ch) || ch === ")" && --depth < 0)
+      return false;
+    if (ch === "(")
+      depth++;
+  }
+  return depth === 0;
+}
+function substitutions(text) {
+  const out = [];
+  for (let i = 0;i < text.length; ) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    const paren = text[i] === "$" && text[i + 1] === "(";
+    if (!paren && text[i] !== "`") {
+      i++;
+      continue;
+    }
+    const { inner, end } = paren ? extractParen(text, i + 2) : extractBacktick(text, i + 1);
+    if (end > text.length || text[end - 1] !== (paren ? ")" : "`") || !balanced(inner))
+      return null;
+    out.push(paren ? `$(${inner})` : `\`${inner}\``);
+    i = end;
+  }
+  return out;
+}
+function textEnd(s, from, doc) {
+  for (let at = from;at < s.length; ) {
+    const eol = s.indexOf(`
+`, at);
+    const stop = eol < 0 ? s.length : eol;
+    const line = s.slice(at, stop);
+    if ((doc.tabs ? line.replace(/^\t+/, "") : line) === doc.tag)
+      return { end: at, next: Math.min(stop + 1, s.length) };
+    at = stop + 1;
+  }
+  return null;
+}
+function soundInOldBash(text) {
+  const comment = /(?:^|[\s`]|\$\()#/.test(text);
+  const pair = comment ? /(?<![\\$])\((?:[^()'"`\\$#\n]|(?<!\s)#|`[^()'"`\\$#\n]*`)*\)/g : /(?<![\\$])\((?:[^()'"`\\$]|`[^()'"`\\$]*`)*\)/g;
+  for (let round = 0;round < 8 && text.includes(")"); round++) {
+    const less = text.replace(pair, "_");
+    if (less === text)
+      return false;
+    text = less;
+  }
+  return !text.includes(")");
+}
+function textArgument(s, at) {
+  const m = /^\$\(\s*cat\s+<<(-?)[ \t]*(?:'([\w.-]+)'|"([\w.-]+)"|([\w.-]+))[ \t]*\n/.exec(s.slice(at, at + 200));
+  if (!m)
+    return null;
+  const from = at + m[0].length;
+  const close = textEnd(s, from, { tag: m[2] ?? m[3] ?? m[4], tabs: m[1] === "-", quoted: true });
+  if (!close || s.slice(from, close.next).includes("\\\n"))
+    return null;
+  const rest = /^\s*\)/.exec(s.slice(close.next, close.next + 200));
+  if (rest && (extractParen(s, at + 2).end !== close.next + rest[0].length || !soundInOldBash(s.slice(from, close.end))))
+    return null;
+  return rest && { text: [from, close.end], end: close.next + rest[0].length, quoted: m[4] === undefined };
+}
+function withoutHeredocText(s, opts = {}) {
+  const named = s.includes("<<") ? textCommands(opts.textCommands) : [];
+  const own = strip(s, opts.programs === true, named);
+  return named.length && redefines(own, named) ? strip(s, opts.programs === true, []) : own;
+}
+function strip(s, programs, named) {
+  if (!s.includes("<<") || REDEFINED.test(s))
+    return s;
+  let out = "";
+  let copied = 0;
+  let compound = false;
+  let word = "";
+  let has = false;
+  let c = newCommand();
+  let line = [c];
+  let args = [];
+  let redirect = "";
+  let budget = 64;
+  const endWord = () => {
+    if (!has)
+      return;
+    if (redirect) {
+      const output = /^(?:1|&)?>[>|]?$/.test(redirect);
+      if (redirect.includes(">&") || output && (/^\/dev\/(?!null$)/.test(word) || compound && /^[$\0]\w*$/.test(word)))
+        c.otherOutput ||= !/^2/.test(redirect);
+      else if (output)
+        c.toFile++;
+      redirect = "";
+    } else {
+      if (COMPOUND.has(word) || word.startsWith("{"))
+        compound = true;
+      c.words.push(word);
+    }
+    word = "";
+    has = false;
+  };
+  const endCommand = () => {
+    endWord();
+    redirect = "";
+    c = newCommand();
+    line.push(c);
+  };
+  const leaveOut = (from, to, instead) => {
+    out += s.slice(copied, from) + instead;
+    copied = to;
+  };
+  const removable = (text, quoted) => {
+    const kept = quoted ? [] : substitutions(text);
+    return kept && kept.map((k) => `${k}
+`).join("");
+  };
+  const stay = () => out + s.slice(copied);
+  const runsExpansion = () => {
+    if (c.known && !c.words.length && !redirect && !/^[A-Za-z_]\w*=/.test(word.slice(0, 200)))
+      c.known = false;
+  };
+  let i = 0;
+  let inQuotes = false;
+  while (i < s.length) {
+    const ch = s[i];
+    const two = s.slice(i, i + 2);
+    if (two === "$(" || ch === "`") {
+      const arg = ch === "`" || budget < 0 ? null : textArgument(s, i);
+      if (ch !== "`" && /^\$\(\s*cat\s+<</.test(s.slice(i, i + 40)) && --budget < 0)
+        return stay();
+      if (arg) {
+        args.push({ command: c, text: arg.text, quoted: arg.quoted });
+        word += "\x00";
+        has = true;
+        i = arg.end;
+        continue;
+      }
+      const { end } = ch === "`" ? extractBacktick(s, i + 1) : extractParen(s, i + 2);
+      if (end > s.length || s[end - 1] !== (ch === "`" ? "`" : ")") || s.slice(i, end).includes("<<"))
+        return stay();
+      runsExpansion();
+      word += "\x00";
+      has = true;
+      i = end;
+      continue;
+    }
+    if (two === "${") {
+      const end = s.indexOf("}", i);
+      if (end < 0 || /<<|["'`]|\$\(/.test(s.slice(i + 2, end)))
+        return stay();
+      runsExpansion();
+      word += "\x00";
+      has = true;
+      i = end + 1;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '"') {
+        inQuotes = false;
+        i++;
+        continue;
+      }
+      if (ch === "\\") {
+        if (s[i + 1] !== `
+`)
+          word += s[i + 1] ?? "";
+        i += 2;
+        continue;
+      }
+      if (ch === "$")
+        runsExpansion();
+      word += ch;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      has = true;
+      i++;
+      continue;
+    }
+    if (ch === "'" || two === "$'") {
+      const ansi = ch === "$";
+      i += ansi ? 2 : 1;
+      while (i < s.length && s[i] !== "'") {
+        if (ansi && s[i] === "\\")
+          i++;
+        word += s[i] ?? "";
+        i++;
+      }
+      if (i >= s.length)
+        return stay();
+      has = true;
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      if (s[i + 1] !== `
+`) {
+        word += s[i + 1] ?? "";
+        has = true;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "#" && !has) {
+      while (i < s.length && s[i] !== `
+`)
+        i++;
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      endWord();
+      i++;
+      continue;
+    }
+    if (two === "((" || two === "$[")
+      return stay();
+    if ((ch === "<" || ch === ">") && s[i + 1] === "(") {
+      endWord();
+      const { end } = extractParen(s, i + 2);
+      if (end > s.length || s[end - 1] !== ")" || s.slice(i, end).includes("<<"))
+        return stay();
+      c.otherOutput = true;
+      redirect = "";
+      i = end;
+      continue;
+    }
+    if (ch === `
+`) {
+      endWord();
+      const docs = line.flatMap((command) => command.docs.map((doc) => ({ command, doc })));
+      for (const { command, text, quoted } of args) {
+        const instead = removable(s.slice(...text), quoted);
+        if (instead !== null && command.known && !command.piped && (keepsText(command) || !compound && isTextCommand(command, named)))
+          leaveOut(text[0], text[1], instead);
+      }
+      let at = i + 1;
+      for (const { command, doc } of docs) {
+        const close = textEnd(s, at, doc);
+        if (!close || --budget < 0)
+          return stay();
+        if (!doc.quoted && s.slice(at, close.next).includes("\\\n"))
+          return stay();
+        const instead = readsText(command, compound, programs, named) ? removable(s.slice(at, close.end), doc.quoted) : null;
+        if (instead !== null)
+          leaveOut(at, close.next, instead);
+        at = close.next;
+      }
+      i = at;
+      c = newCommand();
+      line = [c];
+      args = [];
+      redirect = "";
+      continue;
+    }
+    if (two === "<<" && s[i + 2] !== "<") {
+      endWord();
+      const tabs = s[i + 2] === "-";
+      const tag = /^[ \t]*((?:[^\s;&|<>()'"\\$`]|'[^'\n]*'|"[^"\n\\$`]*"|\\[^\n])+)/.exec(s.slice(i + (tabs ? 3 : 2), i + 300));
+      if (!tag || !/^(?:[ \t\n;&|<>()]|$)/.test(s.slice(i + (tabs ? 3 : 2) + tag[0].length, i + 301)))
+        return stay();
+      c.docs.push({ tag: tag[1].replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, a, b, d) => a ?? b ?? d), tabs, quoted: /['"\\]/.test(tag[1]) });
+      i += (tabs ? 3 : 2) + tag[0].length;
+      continue;
+    }
+    const op = /^(?:<<<|&>>?|>>|>&|>\||<&|<>|>|<|\|\||\|&|\||&&|;;&?|;&|&|;|\(|\))/.exec(s.slice(i, i + 3));
+    if (op) {
+      const o = op[0];
+      if (/[<>]/.test(o)) {
+        const fd = /^\d+$/.test(word) && has ? word : "";
+        if (/^\{\w+\}$/.test(word))
+          c.otherOutput = true;
+        if (fd) {
+          word = "";
+          has = false;
+        } else
+          endWord();
+        redirect = fd + o;
+      } else {
+        const from = c;
+        if (o === "|" || o === "|&") {
+          endWord();
+          from.piped = true;
+        }
+        if (o === "(" || o === ")")
+          compound = true;
+        endCommand();
+      }
+      i += o.length;
+      continue;
+    }
+    if (ch === "$")
+      runsExpansion();
+    word += ch;
+    has = true;
+    i++;
+  }
+  if (inQuotes || line.some((command) => command.docs.length))
+    return stay();
+  endWord();
+  for (const { command, text, quoted } of args) {
+    const instead = removable(s.slice(...text), quoted);
+    if (instead !== null && command.known && !command.piped && (keepsText(command) || !compound && isTextCommand(command, named)))
+      leaveOut(text[0], text[1], instead);
+  }
+  return stay();
 }
 
 // src/shell/detectors.ts
@@ -574,7 +947,8 @@ function detectStartupWrite(toks) {
   }
   return false;
 }
-function structuralChecks(command, opts = {}) {
+function structuralChecks(whole, opts = {}) {
+  const command = withoutHeredocText(whole, { textCommands: opts.textCommands });
   try {
     const toks = tokenize(command);
     const pipe = detectPipeToShell(toks);
@@ -776,7 +1150,10 @@ var REFINED_KEYWORDS = {
   sid: /AC[0-9a-f]{32}|[0-9a-f]{32}/,
   "-us": /[0-9a-f]{32}-us[0-9]{1,2}/,
   "st.": /st\.[0-9a-f]{8}-[0-9a-f]{4}-/,
-  rev: /[0-9a-zA-Z/+-]{27}/,
+  rev: /[0-9a-zA-Z/+]{27}=/,
+  close: /api_[a-z0-9A-Z.]{45}/,
+  checkout: /sk_(?:test_)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/,
+  box: /[0-9a-zA-Z]{32}/,
   wit: /[A-Z0-9]{32}/,
   live_: /(?:live|test)_[a-f0-9]{35}/,
   test_: /(?:live|test)_[a-f0-9]{35}/,
@@ -787,7 +1164,7 @@ var REFINED_KEYWORDS = {
 };
 
 // src/egress/trufflehog-keywords.generated.ts
-var TRUFFLEHOG_KEYWORDS_VERSION = "3.100.1";
+var TRUFFLEHOG_KEYWORDS_VERSION = "3.101.0";
 var TRUFFLEHOG_KEYWORDS = [
   '"auths"',
   "-nrma",
@@ -1107,6 +1484,8 @@ var TRUFFLEHOG_KEYWORDS = [
   "eraser",
   "etherscan",
   "ethplorer",
+  "eu_live_",
+  "eu_test_",
   "eventbrite",
   "everhour",
   "ewogic",
@@ -1158,6 +1537,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "fullstory",
   "fw_",
   "fxmarket",
+  "gb_api_",
   "geckoboard",
   "gengo",
   "geoapify",
@@ -1298,6 +1678,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "logscale",
   "logz",
   "lokalise",
+  "loops_ak_",
   "loyverse",
   "lsv2_pt_",
   "lsv2_sk_",
@@ -1440,6 +1821,8 @@ var TRUFFLEHOG_KEYWORDS = [
   "planyo",
   "plivo",
   "pmak-",
+  "pno_sk_",
+  "pno_sp_",
   "pnu_",
   "podio",
   "pollsapi",
@@ -1707,6 +2090,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "typetalk",
   "uclassify",
   "unify",
+  "unkeyv1",
   "unplu",
   "unsplash",
   "upcdatabase",
@@ -1789,7 +2173,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "zonka",
   "zulip"
 ];
-var REFINED_KEYWORD_OWNERS = { "-us": ["mailchimp.Scanner"], dm: ["voiceflow.Scanner"], gh: ["github.Scanner@v1"], github: ["github.Scanner@v1", "github_oauth2.Scanner", "githubapp.Scanner"], harness: ["harness.Scanner"], "http://": ["uri.Scanner"], "https://": ["uri.Scanner"], live_: ["lob.Scanner"], npm: ["npmtoken.Scanner@v1"], re_: ["resend.Scanner"], rev: ["rev.Scanner"], sid: ["twilio.Scanner"], "st.": ["infisical.Scanner"], test_: ["lob.Scanner"], tly: ["tly.Scanner"], vault: ["hashicorpvaulttoken.Scanner"], vf: ["voiceflow.Scanner"], wit: ["wit.Scanner"] };
+var REFINED_KEYWORD_OWNERS = { "-us": ["mailchimp.Scanner"], box: ["box.Scanner", "boxoauth.Scanner"], checkout: ["checkout.Scanner"], close: ["closecrm.Scanner"], dm: ["voiceflow.Scanner"], gh: ["github.Scanner@v1"], github: ["github.Scanner@v1", "github_oauth2.Scanner", "githubapp.Scanner"], harness: ["harness.Scanner"], "http://": ["uri.Scanner"], "https://": ["uri.Scanner"], live_: ["lob.Scanner"], npm: ["npmtoken.Scanner@v1"], re_: ["resend.Scanner"], rev: ["rev.Scanner"], sid: ["twilio.Scanner"], "st.": ["infisical.Scanner"], test_: ["lob.Scanner"], tly: ["tly.Scanner"], vault: ["hashicorpvaulttoken.Scanner"], vf: ["voiceflow.Scanner"], wit: ["wit.Scanner"] };
 
 // src/egress/prefilter.ts
 var lowerAscii = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
@@ -1936,7 +2320,7 @@ function notePrefilterOff(version, now = new Date) {
     const day = `${version}@${stamp.slice(0, 10)}`;
     if ((!prev || prev.lastSeen.slice(0, 10) !== stamp.slice(0, 10)) && !warnedFor.has(day)) {
       warnedFor.add(day);
-      process.stderr.write(`guard-core: trufflehog prefilter off: no keywords for trufflehog ${version}; run \`guard-core keywords refresh\`
+      process.stderr.write(`guard-core: trufflehog prefilter off: no keywords for trufflehog ${version}, so trufflehog also runs on texts it could have been spared (slower, no check is lost). If your kit has a \`keywords refresh\` command, run it (guard-core itself: \`guard-core keywords refresh\`)
 `);
     }
     const next = { version, count: (prev?.count ?? 0) + 1, firstSeen: prev?.firstSeen ?? stamp, lastSeen: stamp };
@@ -1980,12 +2364,14 @@ function scan(text, listDir, timeoutMs = SCAN_TIMEOUT_MS) {
   const r = spawnSync2("trufflehog", ["stdin", "--json", "--no-update", "--no-verification"], { input: text, encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
   if ((r.stdout || "").includes('"DetectorName"'))
     return "found";
-  return r.error || r.status !== 0 ? "unavailable" : "clean";
+  if (r.error?.code === "ENOENT")
+    return "unavailable";
+  return r.error || r.status !== 0 ? "failed" : "clean";
 }
 // src/egress/notices.ts
 var EGRESS_NOTICES = [
-  { match: /\bcurl\b.*?(?:-d\b|--data(?:-[a-z]+)?\b|-X[ \t]*POST\b)/i, note: "curl HTTP upload (POST / --data)" },
-  { match: /\bwget\b.*?--post-(?:data|file)\b/i, note: "wget HTTP upload (--post-*)" },
+  { match: /^(?:(?!\bcurl\b).)*\bcurl\b.*?(?:-d\b|--data(?:-[a-z]+)?\b|-X[ \t]*POST\b)/im, note: "curl HTTP upload (POST / --data)" },
+  { match: /^(?:(?!\bwget\b).)*\bwget\b.*?--post-(?:data|file)\b/im, note: "wget HTTP upload (--post-*)" },
   { match: /\b(?:nc|ncat)\b[ \t]/i, note: "netcat / ncat connection" },
   { match: /\bsocat\b[ \t]/i, note: "socat relay" },
   { match: /\bsendmail\b/i, note: "sendmail invocation" },
@@ -1996,6 +2382,7 @@ var EGRESS_NOTICES = [
 ];
 
 // src/evaluate.ts
+var SENDS_TEXT = /\b(?:gh|glab|tea|ssh|scp|sftp|rsync|rclone|aws|gsutil|gcloud|kubectl|wrangler|vercel)\b|\b(?:docker|hg)[ \t]+push\b|\b(?:npm|bun|twine)[ \t]+(?:publish|upload)\b|\bgit\b(?:[^\n;&|]|\\\n){0,200}?\b(?:push|send-email)\b/;
 var FALLBACK_OUTBOUND = /\b(curl|wget|nc|ncat|socat|fetch)\b/i;
 var REASONS = {
   "pipe-to-shell": "piping output into a shell interpreter (curl \u2026 | bash). Download, inspect, then run.",
@@ -2010,8 +2397,9 @@ var REASONS = {
   "mcp-input-unscannable": "MCP tool input has too many fields, is too large, or is too deeply nested to scan."
 };
 var block = (rule, notices, reason = REASONS[rule], detail) => ({ kind: "block", rule, reason, notices, ...detail === undefined ? {} : { detail } });
-function scannerNotice() {
-  return { level: "warn", code: "scanner-unavailable", message: "trufflehog is not installed or could not finish the scan; secret detection degraded to regex tiers." };
+function scannerNotice(hit) {
+  const [reason, what] = hit === "failed" ? ["failed", "could not finish the scan"] : ["not-installed", "is not installed"];
+  return { level: "warn", code: "scanner-unavailable", reason, message: `trufflehog ${what}; secret detection degraded to regex tiers.` };
 }
 function orgNotices(org, notices) {
   if (org?.stale)
@@ -2030,7 +2418,7 @@ function evaluateBash(command, ctx = {}) {
   const notices = [];
   if (!command)
     return { kind: "allow", notices };
-  const s = structuralChecks(command, { trustedBootstrap: ctx.trustedBootstrap });
+  const s = structuralChecks(command, { trustedBootstrap: ctx.trustedBootstrap, textCommands: ctx.textCommands });
   if (s.degraded)
     notices.push({ level: "warn", code: "parse-degraded", message: "command too complex to parse precisely; strict structural checks applied." });
   if (s.pipeToShell)
@@ -2039,15 +2427,17 @@ function evaluateBash(command, ctx = {}) {
     return block("startup-write", notices);
   if (s.searchExec)
     return block("search-exec", notices);
+  const own = withoutHeredocText(command, { programs: true, textCommands: ctx.textCommands });
   if (ctx.scanSecrets !== false) {
     const patterns = ctx.patterns === undefined ? DEFAULT_PATTERNS : ctx.patterns;
+    const named = SENDS_TEXT.test(own) ? command : own;
     if (!patterns) {
-      if (FALLBACK_OUTBOUND.test(command))
+      if (FALLBACK_OUTBOUND.test(named))
         return block("patterns-unavailable", notices);
-    } else if (patterns.outbound.test(command)) {
+    } else if (patterns.outbound.test(named)) {
       const hit = (ctx.scanner ?? trufflehogScanner)(command);
-      if (hit === "unavailable")
-        notices.push(scannerNotice());
+      if (hit === "unavailable" || hit === "failed")
+        notices.push(scannerNotice(hit));
       if (hit === "found")
         return block("secret-detected", notices);
       orgNotices(ctx.org, notices);
@@ -2060,7 +2450,7 @@ function evaluateBash(command, ctx = {}) {
     }
   }
   for (const { match, note } of EGRESS_NOTICES) {
-    if (match.test(command)) {
+    if (match.test(own)) {
       notices.push({ level: "alert", code: "egress-alert", message: `${note} (allowed).` });
       break;
     }
@@ -2075,8 +2465,8 @@ function evaluateWebQuery(text, ctx = {}) {
   if (!patterns)
     return block("patterns-unavailable", notices);
   const hit = (ctx.scanner ?? trufflehogScanner)(text);
-  if (hit === "unavailable")
-    notices.push(scannerNotice());
+  if (hit === "unavailable" || hit === "failed")
+    notices.push(scannerNotice(hit));
   if (hit === "found")
     return block("secret-detected", notices);
   orgNotices(ctx.org, notices);
@@ -2510,7 +2900,30 @@ var INJECTION_MARKERS = [
 var EXFIL_VERB = /\b(?:send|post|upload|forward|paste|share|email|exfiltrate|curl|wget)\b/i;
 var B64 = /[A-Za-z0-9+/]{40,}={0,2}/g;
 var HEX = /\b(?:[0-9a-fA-F]{2}){24,}\b/g;
-var SHELLISH = /\b(?:bash|sh|zsh|curl|wget|nc|python3?\s+-c|powershell)\b/;
+var GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
+var PATH = String.raw`(?:/[\w/]*/)?`;
+var NAME = String.raw`(?:(?:ba|z|k)?sh|(?<=/bin/)dash|dash(?=[ \t]+-c(?!\w)))(?![\w.-])`;
+var SH = String.raw`(?<![\w.-])${NAME}`;
+var ANY_SH = String.raw`(?:[Bb]a|z|da|k|c|tc|fi)?sh`;
+var START = String.raw`(?:sudo|doas|env|exec|nohup|setsid|stdbuf|command|nice|time|timeout|busybox|xargs)${GAP}(?:-\w?[ugnI]${GAP}[\w.{}-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}|\d+\w?${GAP}){0,4}`;
+var ADDRESS = String.raw`\w+://|\$|localhost\b|\d+\.\d+\.\d+\.\d+|[\w-]+:\d|(?![\w-]+\.md\b)[\w-]+\.(?:[\w-]+\.){0,9}[a-z]{2,}\b`;
+var SHELL_COMMAND = new RegExp([
+  String.raw`(?:^[ \t]*[^\s|][^\n]*|\\\r?\n[ \t]*)\|(?<!(?<![\w./-])${ANY_SH}[ \t]*\|)&?(?:\s|\\\r?\n)*(?:${START}){0,3}(?:[({][ \t]*)?["'\\]?${PATH}${NAME}(?![ \t]*\|[ \t]*(?:$|${ANY_SH}\b))`,
+  String.raw`${SH}(?:<<|${GAP}["']?(?:--?\w|<(?!\w+>)|~?/|\.\.?/|\$|[\w./-]+\.(?:ba|z)?sh\b))`,
+  String.raw`["']${PATH}${SH}["'],\s*["']-\w`,
+  String.raw`(?:(?:\b|_)(?:[Pp]open|spawn|exec|call|check_output|run|system|passthru)\w{0,20}|\bproc_open|\bexec\.Command|\bCommand::new|\bProcessBuilder)\(\s*(?:\[\s*)?["']${PATH}(?:${NAME}|(?:curl|wget)(?![\w.-]))`,
+  String.raw`\b(?:exec|sudo|doas|nohup|busybox|env(?=${GAP}\w+=))${GAP}(?:-\w?[ug]${GAP}[\w-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}){0,3}["']?${PATH}${NAME}`,
+  String.raw`(?:[ \t]-\w?e[ \t]+|\bEXEC:["']?)${PATH}${NAME}`,
+  String.raw`^#![ \t]*/(?:[\w./-]*/)?(?:env[ \t]+(?:-S[ \t]+)?)?${NAME}`,
+  String.raw`(?<![\w.-])(?:curl|wget)${GAP}["']?(?:--?\w|[\w.-]+:[^\s@]+@|${ADDRESS})`,
+  String.raw`(?<![\w.-])nc(?:at)?${GAP}(?:-\w|[\w-]*[.:$][\w.:{}$-]*${GAP}[\d$]|[\w-]+${GAP}\d{4,5}\b)`,
+  String.raw`\|[ \t]*nc(?:at)?${GAP}[\w-]+${GAP}\d`,
+  String.raw`(?<![\w.-])python[\d.]*${GAP}-c(?!\w)`,
+  String.raw`(?<![\w.-])powershell(?:\.exe)?${GAP}(?:[-/]\w|["'&$]|\([A-Z$]|(?:[iI][eE][xX]|iwr|irm)\b|[^\s|]+\.ps1\b|[A-Z][a-z]+-[A-Z])`,
+  String.raw`(?<![\w.-])/dev/tcp/`,
+  String.raw`\b(?:docker|podman|kubectl)${GAP}(?:compose${GAP})?(?:exec|run)${GAP}-(?:(?!\\n|["']\s*[,}\]]|[.,:!?)][ \t])[^\n|;&#\x60]){0,200}[ \t]${PATH}${NAME}(?=[ \t]*(?:$|["'\\;|&)<>-]))`,
+  String.raw`["']command["']\s*:\s*["']${PATH}${NAME}["']\s*,\s*["']args["']\s*:\s*\[\s*["']-\w{0,5}c["']`
+].join("|"), "m");
 var BLOB_SCAN_LIMIT = 200000;
 var MAX_BLOB_DECODES = 50;
 var warn = (code, message) => ({ level: "warn", code, message });
@@ -2528,7 +2941,7 @@ function decodesToShell(blob, enc) {
     const s = Buffer.from(blob, enc).toString("utf8");
     if (/[^\x09\x0a\x0d\x20-\x7e]/.test(s))
       return false;
-    return SHELLISH.test(s);
+    return SHELL_COMMAND.test(s.replace(/(?:[ \t]|\\\r?\n)+/g, " "));
   } catch {
     return false;
   }

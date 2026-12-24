@@ -510,7 +510,10 @@ var REFINED_KEYWORDS = {
   sid: /AC[0-9a-f]{32}|[0-9a-f]{32}/,
   "-us": /[0-9a-f]{32}-us[0-9]{1,2}/,
   "st.": /st\.[0-9a-f]{8}-[0-9a-f]{4}-/,
-  rev: /[0-9a-zA-Z/+-]{27}/,
+  rev: /[0-9a-zA-Z/+]{27}=/,
+  close: /api_[a-z0-9A-Z.]{45}/,
+  checkout: /sk_(?:test_)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/,
+  box: /[0-9a-zA-Z]{32}/,
   wit: /[A-Z0-9]{32}/,
   live_: /(?:live|test)_[a-f0-9]{35}/,
   test_: /(?:live|test)_[a-f0-9]{35}/,
@@ -521,7 +524,7 @@ var REFINED_KEYWORDS = {
 };
 
 // src/egress/trufflehog-keywords.generated.ts
-var TRUFFLEHOG_KEYWORDS_VERSION = "3.100.1";
+var TRUFFLEHOG_KEYWORDS_VERSION = "3.101.0";
 var TRUFFLEHOG_KEYWORDS = [
   '"auths"',
   "-nrma",
@@ -841,6 +844,8 @@ var TRUFFLEHOG_KEYWORDS = [
   "eraser",
   "etherscan",
   "ethplorer",
+  "eu_live_",
+  "eu_test_",
   "eventbrite",
   "everhour",
   "ewogic",
@@ -892,6 +897,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "fullstory",
   "fw_",
   "fxmarket",
+  "gb_api_",
   "geckoboard",
   "gengo",
   "geoapify",
@@ -1032,6 +1038,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "logscale",
   "logz",
   "lokalise",
+  "loops_ak_",
   "loyverse",
   "lsv2_pt_",
   "lsv2_sk_",
@@ -1174,6 +1181,8 @@ var TRUFFLEHOG_KEYWORDS = [
   "planyo",
   "plivo",
   "pmak-",
+  "pno_sk_",
+  "pno_sp_",
   "pnu_",
   "podio",
   "pollsapi",
@@ -1441,6 +1450,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "typetalk",
   "uclassify",
   "unify",
+  "unkeyv1",
   "unplu",
   "unsplash",
   "upcdatabase",
@@ -1523,7 +1533,7 @@ var TRUFFLEHOG_KEYWORDS = [
   "zonka",
   "zulip"
 ];
-var REFINED_KEYWORD_OWNERS = { "-us": ["mailchimp.Scanner"], dm: ["voiceflow.Scanner"], gh: ["github.Scanner@v1"], github: ["github.Scanner@v1", "github_oauth2.Scanner", "githubapp.Scanner"], harness: ["harness.Scanner"], "http://": ["uri.Scanner"], "https://": ["uri.Scanner"], live_: ["lob.Scanner"], npm: ["npmtoken.Scanner@v1"], re_: ["resend.Scanner"], rev: ["rev.Scanner"], sid: ["twilio.Scanner"], "st.": ["infisical.Scanner"], test_: ["lob.Scanner"], tly: ["tly.Scanner"], vault: ["hashicorpvaulttoken.Scanner"], vf: ["voiceflow.Scanner"], wit: ["wit.Scanner"] };
+var REFINED_KEYWORD_OWNERS = { "-us": ["mailchimp.Scanner"], box: ["box.Scanner", "boxoauth.Scanner"], checkout: ["checkout.Scanner"], close: ["closecrm.Scanner"], dm: ["voiceflow.Scanner"], gh: ["github.Scanner@v1"], github: ["github.Scanner@v1", "github_oauth2.Scanner", "githubapp.Scanner"], harness: ["harness.Scanner"], "http://": ["uri.Scanner"], "https://": ["uri.Scanner"], live_: ["lob.Scanner"], npm: ["npmtoken.Scanner@v1"], re_: ["resend.Scanner"], rev: ["rev.Scanner"], sid: ["twilio.Scanner"], "st.": ["infisical.Scanner"], test_: ["lob.Scanner"], tly: ["tly.Scanner"], vault: ["hashicorpvaulttoken.Scanner"], vf: ["voiceflow.Scanner"], wit: ["wit.Scanner"] };
 
 // src/egress/prefilter.ts
 var lowerAscii = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));

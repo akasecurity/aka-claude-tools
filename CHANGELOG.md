@@ -25,7 +25,9 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ### Fixed
 - **command-guard reads here-documents more strictly.** The text of one is checked like a command unless its reader only
-  writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. When it names an outbound tool,
+  writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. **If you have a command of your
+  own that takes a message this way,** a message that mentions a dangerous command can be blocked now where it was not
+  before: name the command in `CT_TEXT_COMMANDS`. That setting needs the full kit. When it names an outbound tool,
   the text of a Python program is scanned for secrets, and so is one that the same command sends away, for example with
   `git push`, `gh`, `scp` or `ssh`.
 - **prompt-guard no longer warns about encoded text that only holds a word such as `bash`, `curl` or `example.sh`.** It

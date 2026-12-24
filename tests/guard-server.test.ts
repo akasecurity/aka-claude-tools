@@ -43,7 +43,7 @@ const stub = (name: string, version: string, seconds: number, out: string): stri
 };
 // Every call below finds this trufflehog unless it brings a PATH of its own: the release the shipped
 // keyword list is for, finding nothing. So no case depends on the one this host has.
-const quiet = stub('th-quiet', '3.100.1', 0, '');
+const quiet = stub('th-quiet', '3.101.0', 0, '');
 
 function hooksCopy(): string {
   const d = mkdtempSync(join(sb, 'p-'));
