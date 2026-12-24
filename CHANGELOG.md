@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.0] Secrets met by accident stay out of the model, unsaved git work is kept
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 ### Added
 - **Claude goes on when a secret was hidden from it.** The first marker in a cleaned result now says that the value was
   removed from this result on this computer and that the marker is no reason to rotate anything. The sentence
@@ -587,7 +592,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
