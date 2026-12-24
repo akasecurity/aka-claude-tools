@@ -352,6 +352,17 @@ expect_out() {
   local got; got="$(jq -r "$2" "$tmp/out" 2>/dev/null)"
   if [ "$got" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: want '$3', got '$got'"; fails=$((fails+1)); fi
 }
+echo "A line of an .env file keeps its name, for a new kind of key too:"
+npmkey="npm""_${GHP#ghp_}xy"
+run "$h" "$(jq -cn --arg s "A=1
+GITHUB_TOKEN=$GHP
+NPM_TOKEN=$npmkey
+B=2" '{tool_name:"Read",tool_response:{type:"text",file:{filePath:"/.env",content:$s,numLines:4,startLine:1,totalLines:4}}}')"
+expect_out ".env: the names stay, the values go" '.hookSpecificOutput.updatedToolOutput.file.content' "A=1
+GITHUB_TOKEN=$NOTED
+NPM_TOKEN=[REDACTED:npm token]
+B=2"
+
 echo "Grep, an MCP resource and a notebook are redacted; binary data in them stays:"
 run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"Grep",tool_response:{mode:"content",numFiles:0,filenames:[],content:("f.txt:2:" + $s),numLines:1}}')"
 expect_out "Grep: redacted in its own shape" '.hookSpecificOutput.updatedToolOutput | "\(.mode) \(.numLines) \(.content)"' "content 1 f.txt:2:$NOTED"

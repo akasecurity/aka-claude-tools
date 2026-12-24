@@ -48,7 +48,7 @@ def monitor($id; $command; $task): row("response"; "model"; [{type:"tool_use",id
 first() { sed -n "${2:-1}p" <<<"$1" | jq -r "$3"; }
 
 out="$(rows '[call("a"; {command:"cat f"}), result("a"; "Exit code 3\ntoken=\($t)\nend")]')"
-assert_eq "failed command: replaced, with the note" "$(printf 'Exit code 3\n%s\nend' "$NOTED")" "$(first "$out" 2 '.[0].content')"
+assert_eq "failed command: replaced, with the note" "$(printf 'Exit code 3\n%s\nend' "token=$NOTED")" "$(first "$out" 2 '.[0].content')"
 assert_eq "failed command: still an error of the same call" 'true a' "$(first "$out" 2 '.[0]|"\(.is_error) \(.tool_use_id)"')"
 
 out="$(rows '[call("a"; {command:"x"}), result("a"; [{type:"text",text:"one \($t)"},{type:"text",text:"two \($t)"}])]')"
@@ -58,17 +58,17 @@ assert_eq "blocks: no note beside an image, which nobody looked into" "one $BARE
 assert_eq "blocks: an image stays as it is" "$TOK" "$(first "$out" 2 '.[0].content[1].source.data')"
 
 out="$(rows '[call("a"; {command:"grep \($t) f; exit 1"}), result("a"; "token=\($t)"), call("b"; {command:"cat f"}), result("b"; "token=\($t)"), result("c"; "token=\($t)")]')"
-assert_eq "the model wrote the value itself: replaced, no note" "$BARE" "$(first "$out" 2 '.[0].content')"
-assert_eq "another call: with the note" "$NOTED" "$(first "$out" 4 '.[0].content')"
-assert_eq "a call from before the module was loaded: replaced, no note" "$BARE" "$(first "$out" 5 '.[0].content')"
+assert_eq "the model wrote the value itself: replaced, no note" "token=$BARE" "$(first "$out" 2 '.[0].content')"
+assert_eq "another call: with the note" "token=$NOTED" "$(first "$out" 4 '.[0].content')"
+assert_eq "a call from before the module was loaded: replaced, no note" "token=$BARE" "$(first "$out" 5 '.[0].content')"
 assert_eq "what the model wrote stays" "grep $TOK f; exit 1" "$(first "$out" 1 '.[0].input.command')"
 
 # An event comes by "delivery" during a turn and by "prompt" when Claude is idle.
 for door in delivery prompt; do
   out="$(rows '[monitor("a"; "tail -f f"; "t1"), event("'$door'"; "t1"), monitor("b"; "tail -f f \($t)"; "t2"), event("'$door'"; "t2"), event("'$door'"; "t3")]')"
-  assert_eq "$door, event of a background command: replaced, with the note" "<task-id>t1</task-id> $NOTED" "$(first "$out" 3 '.[0].text')"
-  assert_eq "$door, event of a command in which the model wrote a secret: no note" "<task-id>t2</task-id> $BARE" "$(first "$out" 6 '.[0].text')"
-  assert_eq "$door, event of a command that the module did not see: no note" "<task-id>t3</task-id> $BARE" "$(first "$out" 7 '.[0].text')"
+  assert_eq "$door, event of a background command: replaced, with the note" "<task-id>t1</task-id> token=$NOTED" "$(first "$out" 3 '.[0].text')"
+  assert_eq "$door, event of a command in which the model wrote a secret: no note" "<task-id>t2</task-id> token=$BARE" "$(first "$out" 6 '.[0].text')"
+  assert_eq "$door, event of a command that the module did not see: no note" "<task-id>t3</task-id> token=$BARE" "$(first "$out" 7 '.[0].text')"
 done
 
 out="$(rows '[row("tool-result"; "tool"; [null, "x", {type:"tool_result",tool_use_id:"a",content:[null, {type:"text",text:$t}]}]), (row("prompt"; "x"; [{type:"text",text:"x"}]) | del(.origin)), row("prompt"; "x"; "x")]')"
@@ -93,10 +93,10 @@ aitc() { jq -nc --argjson at "${2:-9900000}" "
   | {\"mod-sessions/s%2F1.json\":{v:1,sessionId:\"s/1\",at:\$at}, \"mod-policy.json\":{version:1,ruleActions:{},categoryActions:{secret:\"redact\",pii:\"warn\"},exceptionRuleIds:[],rules:[\$ids[]|{id:.,category:\"secret\"}]}} | $1"; }
 beside() { AITC="$1" rows '[call("a"; {command:"cat f"}), result("a"; "token=\($t)"), event("delivery"; "t9"), event("prompt"; "t9")]'; }
 left() { out="$(beside "$2")"; assert_eq "beside ai-tc, $1: a result is left to it" "token=$TOK" "$(first "$out" 2 '.[0].content')"; }
-kept() { out="$(beside "$2")"; assert_eq "beside ai-tc, $1: a result is cleaned" "$NOTED" "$(first "$out" 2 '.[0].content')"; }
+kept() { out="$(beside "$2")"; assert_eq "beside ai-tc, $1: a result is cleaned" "token=$NOTED" "$(first "$out" 2 '.[0].content')"; }
 left "set to redact" "$(aitc .)"
 assert_eq "beside ai-tc, set to redact: an event during a turn is left to it" "<task-id>t9</task-id> token=$TOK" "$(first "$out" 3 '.[0].text')"
-assert_eq "beside ai-tc, set to redact: an event at the prompt, which its module skips, is cleaned" "<task-id>t9</task-id> $BARE" "$(first "$out" 4 '.[0].text')"
+assert_eq "beside ai-tc, set to redact: an event at the prompt, which its module skips, is cleaned" "<task-id>t9</task-id> token=$BARE" "$(first "$out" 4 '.[0].text')"
 left "each rule set to redact" "$(aitc '."mod-policy.json" |= (.categoryActions.secret="warn" | .ruleActions=([.rules[]|{(.id):"redact"}]|add))')"
 left "no list of rules, so its own are in force" "$(aitc 'del(."mod-policy.json".rules)')"
 for a in log warn allow block; do kept "set to $a" "$(aitc '."mod-policy.json".categoryActions.secret="'$a'"')"; done

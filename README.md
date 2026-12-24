@@ -266,8 +266,8 @@ Where [ai-tc](https://github.com/akasecurity/ai-tc) runs in the session and both
 ai-tc does not recognize or replace stays in the result. Where ai-tc only watches, warns, or is set to block anything, the module
 cleans the results itself.
 
-Only known kinds of keys are found: those of Anthropic, AWS, GitHub, OpenAI (project keys), Slack and Stripe, webhook
-secrets, and private keys.
+Only known kinds of keys are found: those of Anthropic, AWS, GitHub, GitLab, Google (API keys), npm, OpenAI (project
+keys), Slack and Stripe, webhook secrets, and private keys.
 
 ## Work that git has not saved
 
@@ -417,7 +417,7 @@ The AKA tool kits are siblings of each other, one for each coding agent. This on
 The others are for [Codex](https://github.com/akasecurity/aka-codex-tools),
 [Pi](https://github.com/akasecurity/aka-pi-tools),
 [OpenCode](https://github.com/akasecurity/aka-opencode-tools) and
-[Antigravity](https://github.com/akasecurity/aka-agy-tools). They hold the guards only and have no release yet.
+[Antigravity](https://github.com/akasecurity/aka-agy-tools). They hold the guards only.
 
 Also in the works is an agent **harness** that drives a disciplined, probe-gated engineering loop inside a profile.
 

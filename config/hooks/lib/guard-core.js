@@ -1016,6 +1016,10 @@ var secret_patterns_default = {
     { pattern: "AKIA[0-9A-Z]{16}", label: "AWS access key id" },
     { pattern: "gh[pousr]_[0-9A-Za-z]{30,}", label: "GitHub token" },
     { pattern: "xox[baprs]-[0-9A-Za-z-]{10,}", label: "Slack token" },
+    { pattern: "github_pat_[0-9A-Za-z]{22}_[0-9A-Za-z]{30,}", label: "GitHub fine-grained token" },
+    { pattern: "glpat-[0-9A-Za-z_-]{20,}", label: "GitLab token" },
+    { pattern: "npm_[0-9A-Za-z]{36}", label: "npm token" },
+    { pattern: "(\\b|%[0-9A-Fa-f]{2}|\\\\[nrt])AIza[0-9A-Za-z_-]{35}", label: "Google API key" },
     { pattern: "ssh-(rsa|ed25519|dss) AAAA[0-9A-Za-z+/]{20,}", label: "SSH key body" },
     { pattern: "-----BEGIN [A-Z ]*PRIVATE KEY-----", label: "Private key block" }
   ]
@@ -3048,6 +3052,7 @@ function runContaining(runs, pos) {
   }
   return null;
 }
+var NAME_BEFORE = /^-{0,2}(?:[A-Za-z_][\w-]{0,23}|[A-Z_]{1,60}|[a-z_-]{1,60})=$/;
 var PEM_CAP = 65536;
 var PEM_HEADER = /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----/;
 var ONLY_HEADER = new RegExp(`^${PEM_HEADER.source}$`);
@@ -3269,7 +3274,7 @@ function mergeSpans(text, raw) {
     const leftRun = runContaining(runs, m.start);
     const rightRun = m.rightNoExtend ? null : runContaining(runs, m.end);
     return {
-      start: leftRun ? Math.min(m.start, leftRun.start) : m.start,
+      start: leftRun && leftRun.start < m.start && !NAME_BEFORE.test(text.slice(leftRun.start, m.start)) ? leftRun.start : m.start,
       end: rightRun ? Math.max(m.end, rightRun.end) : m.end,
       label: m.label,
       earliestStart: m.start
@@ -3645,15 +3650,31 @@ function throwsAway(sub, all) {
       return null;
   }
 }
+function userHome() {
+  const set = homedir2();
+  try {
+    if (readdirSync(set).length)
+      return set;
+  } catch {}
+  const ask = (program, args) => spawnSync3(program, args, { encoding: "utf-8", timeout: 1000 }).stdout?.trim() ?? "";
+  const name = ask("/usr/bin/id", ["-un"]);
+  const home = /^\w[\w.-]*$/.test(name) ? ask("/bin/sh", ["-c", `echo ~${name}`]) : "";
+  return isAbsolute2(home) ? home : set;
+}
 function discardsWork(command, cwd) {
   if (!/\bgit\b/.test(command) || !/\b(?:reset|checkout|switch|restore|clean)\b/.test(command))
     return [];
   const found = [];
-  const values = new Map([["HOME", homedir2()]]);
+  const values = new Map;
+  let known;
+  const home = () => known ??= userHome();
   const outer = [];
   let here = cwd;
   const path = (word) => {
-    const full = word.replace(/^~(?=\/|$)/, homedir2()).replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => (a ?? b) === "PWD" && here ? here : values.get(a ?? b) ?? all);
+    const full = word.replace(/^~(?=\/|$)/, home).replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => {
+      const name = a ?? b;
+      return name === "PWD" && here ? here : values.get(name) ?? (name === "HOME" ? home() : all);
+    });
     if (/[$*?]/.test(full) || full === "-" || full.length > 4096)
       return null;
     return isAbsolute2(full) ? full : here && resolve2(here, full);
