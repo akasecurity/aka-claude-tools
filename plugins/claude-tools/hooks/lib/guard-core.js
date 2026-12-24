@@ -327,7 +327,7 @@ var isAssignment = (w) => w.includes("=") && /^\w+\+?$/.test(w.slice(0, w.indexO
 var RUNS_TEXT = /^(?:-.*|(?:ba|z|da|k|mk|rba|ya|a|c|tc|fi|pw|tcl|wi)?sh[-\d.]*|nu|busybox|ssh|mosh|eval|source|\.|exec|env|sudo|su|doas|chroot|xargs|nohup|setsid|stdbuf|caffeinate|script|tmux|screen|watch|nice|time|timeout|command|builtin|rtk|docker|podman|kubectl|(?:python|pypy|perl|ruby|php|lua|node|nodejs)[-\d.]*|irb|bunx?|deno|npm|npx|pnpm|yarn|tsx|ts-node|uvx?|rscript|r|julia|osascript|expect|[gmn]?awk|g?sed|g?make|parallel|at|batch|crontab|psql|mysql|sqlite3)$/i;
 var lastPart = (path) => path.slice(path.lastIndexOf("/") + 1);
 var textCommands = (named) => (Array.isArray(named) ? named : []).filter((entry) => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim().split(/\s+/)).filter((words) => !words.some((w) => RUNS_TEXT.test(lastPart(w))));
-var REDEFINES = /\bBASH_ENV\b|\bENV\+?=|(?:^|[\s;&|'"])(?:alias|hash)\s|\b(?:functions|aliases|commands)\[/;
+var REDEFINES = /\bBASH_ENV\b|\bENV\+?=|(?:^|[\s;&|'"\\])(?:alias|hash)[\s'"]|\b(?:functions|aliases|commands)\[/;
 var redefines = (own, named) => REDEFINES.test(own) || named.some(([first]) => {
   const name = lastPart(first).replace(/[^\w-]/g, "\\$&");
   return new RegExp(`(?<![\\w.-])${name}[ \\t]*\\([ \\t]*\\)|\\bfunction[ \\t]+${name}(?![\\w.-])`).test(own);
@@ -2382,7 +2382,7 @@ var EGRESS_NOTICES = [
 ];
 
 // src/evaluate.ts
-var SENDS_TEXT = /\b(?:gh|glab|tea|ssh|scp|sftp|rsync|rclone|aws|gsutil|gcloud|kubectl|wrangler|vercel)\b|\b(?:docker|hg)[ \t]+push\b|\b(?:npm|bun|twine)[ \t]+(?:publish|upload)\b|\bgit\b(?:[^\n;&|]|\\\n){0,200}?\b(?:push|send-email)\b/;
+var SENDS_TEXT = /(?<![\w.^-])(?:gh|glab|tea|ssh|scp|sftp|rsync|rclone|aws|gsutil|gcloud|kubectl|wrangler|vercel|aws-cli)(?:\.(?:exe|cmd))?(?![\w./-])|\b(?:docker|hg)[ \t]+push\b|\b(?:npm|bun|twine)[ \t]+(?:publish|upload)\b|\bgit\b(?:[^\n;&|]|\\\n){0,200}?\b(?:push|send-email)\b/;
 var FALLBACK_OUTBOUND = /\b(curl|wget|nc|ncat|socat|fetch)\b/i;
 var REASONS = {
   "pipe-to-shell": "piping output into a shell interpreter (curl \u2026 | bash). Download, inspect, then run.",
