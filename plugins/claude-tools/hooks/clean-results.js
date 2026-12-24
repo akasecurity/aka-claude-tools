@@ -600,11 +600,49 @@ var SANITIZED_FIELDS = new Set(Object.keys(SANITIZED_FIELD_MAX));
 var KIND_VALUES = new Set(["block", "alert", "redact", "integrity", "prompt"]);
 
 // config/hooks/clean-results.ts
+var AITC_RULES = [
+  "secrets/anthropic-api-key",
+  "secrets/aws-access-key",
+  "secrets/github-pat",
+  "secrets/openai-api-key",
+  "secrets/slack-token",
+  "secrets/stripe-live-key",
+  "secrets-infra/ssh-private-key"
+];
+var AITC_MAX_BYTES = 4 * 1024 * 1024;
+var AITC_RUNNING_MS = 15 * 60 * 1000;
+async function leftToAitc($, row) {
+  if (row.door === "prompt")
+    return false;
+  try {
+    const home = await $.env.get("HOME");
+    const session = await $.session.id();
+    if (!home || !session)
+      return false;
+    const read = async (name) => {
+      const path = `${home}/.aka/data/${name}`;
+      const { kind, size } = await $.fs.stat(path);
+      if (kind !== "file" || size > AITC_MAX_BYTES)
+        throw new Error("not a file that ai-tc would read");
+      return JSON.parse(await $.fs.read(path));
+    };
+    const note = await read(`mod-sessions/${encodeURIComponent(session)}.json`);
+    const age = await $.clock.now() - note.at;
+    if (note.v !== 1 || note.sessionId !== session || !(age >= 0 && age < AITC_RUNNING_MS))
+      return false;
+    const { version, rules, ruleActions, categoryActions, exceptionRuleIds } = await read("mod-policy.json");
+    if (version !== 1 || [ruleActions, categoryActions].some((actions) => Object.values(actions).includes("block")))
+      return false;
+    return AITC_RULES.every((id) => (ruleActions[id] ?? categoryActions.secret) === "redact" && !exceptionRuleIds.includes(id) && (rules === undefined || rules.some((rule) => rule.id === id)));
+  } catch {
+    return false;
+  }
+}
 var isBlock = (b) => typeof b === "object" && b !== null;
 function register(on) {
   const cleanCalls = new Map;
   const cleanTasks = new Set;
-  on("session.append", { door: ["response", "tool-result", "delivery", "prompt"] }, (_api, row, next) => {
+  on("session.append", { door: ["response", "tool-result", "delivery", "prompt"] }, async ($, row, next) => {
     const { content } = row.message;
     if (!Array.isArray(content))
       return next(row);
@@ -649,7 +687,7 @@ function register(on) {
       note = cleanTasks.has(/<task-id>(\w+)/.exec(String(b.text))?.[1] ?? "");
       return cleanText(b);
     });
-    return next(changed ? { ...row, message: { ...row.message, content: cleaned } } : row);
+    return next(changed && !await leftToAitc($, row) ? { ...row, message: { ...row.message, content: cleaned } } : row);
   });
 }
 export {

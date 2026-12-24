@@ -262,7 +262,9 @@ was not checked: an image, other binary data, or a text that is too large.
 The second row needs a module that only a plugin can bring along. To have it in a profile made by the installer, install the
 [plugin](#install-as-a-claude-code-plugin-guards-into-your-active-profile) there too, with `CLAUDE_CONFIG_DIR=<profile folder>`
 in front of both commands. What one of them has cleaned, the other leaves as it is.
-The module also runs where ai-tc is installed, whatever ai-tc is set to do with secrets.
+Where [ai-tc](https://github.com/akasecurity/ai-tc) runs in the session and both of its packs of secrets are set to redact, the module leaves these results to it; what
+ai-tc does not recognize or replace stays in the result. Where ai-tc only watches, warns, or is set to block anything, the module
+cleans the results itself.
 
 Only known kinds of keys are found: those of Anthropic, AWS, GitHub, OpenAI (project keys), Slack and Stripe, webhook
 secrets, and private keys.

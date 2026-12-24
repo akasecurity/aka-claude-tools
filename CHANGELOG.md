@@ -19,8 +19,8 @@ package alone does not change a profile. For the plugin, update it.
   is left out when Claude wrote the value itself for that call, or when a part of the result was not checked, such as an image.
 - **The plugin also cleans the output of a command that fails, MCP errors, and the events of a command that Claude watches
   in the background.** It does so with a module (`hooks/clean-results.js`) that Claude Code 2.1.287 or later loads. A profile made
-  by the installer cannot load one, so there these stay as they are, unless the plugin is installed in it too. The module also
-  runs beside ai-tc.
+  by the installer cannot load one, so there these stay as they are, unless the plugin is installed in it too. Where
+  ai-tc is set to redact secrets, the module leaves these results to it; what ai-tc does not recognize stays in them.
 - **post-guard cleans notebooks, the results of Grep, and MCP resources.** Images and other binary data in them stay as
   they are. In an MCP result it now also cleans addresses, names and descriptions, not only the text.
 - **A token in a page that was turned into Markdown is found,** where `_` is written as `\_`.

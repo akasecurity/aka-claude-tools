@@ -8,7 +8,7 @@ echo "test_plugin_clean_results:"
 if ! command -v bun >/dev/null 2>&1; then echo "  (skip — bun not present)"; t_summary; exit $?; fi
 
 SB="$(sandbox)"
-export TOK="ghp_""0123456789abcdefghij0123456789ABCD"
+export TOK="ghp_""0123456789abcdefghij0123456789ABCDEF"
 NOTE='. Removed from this result on this computer before it was sent to you; the marker itself is no reason to rotate anything. Go on with your task.'
 NOTED="[REDACTED:GitHub token$NOTE]"; BARE="[REDACTED:GitHub token]"
 
@@ -16,11 +16,26 @@ NOTED="[REDACTED:GitHub token$NOTE]"; BARE="[REDACTED:GitHub token]"
 cat > "$SB/drive.mjs" <<'JS'
 const { register } = await import(process.argv[2]);
 let hook, doors;
+// What Claude Code hands to a module, with the files of ai-tc that the test names in AITC (by their path under ~/.aka/data).
+const files = JSON.parse(process.env.AITC || '{}'), asked = [];
+const file = (path) => {
+  asked.push(path);
+  const f = files[path.replace(/^(\/home\/u)?\/\.aka\/data\//, '')];
+  if (f === undefined) throw new Error('ENOENT');
+  return typeof f === 'string' ? f : JSON.stringify(f);
+};
+const $ = {
+  env: { get: async (name) => (name === 'HOME' ? (process.env.HOMELESS ? '' : '/home/u') : undefined) },
+  session: { id: async () => 's/1' },
+  clock: { now: async () => 10_000_000 },
+  fs: { stat: async (p) => ({ kind: process.env.KIND || 'file', size: Number(process.env.SIZE || file(p).length) }), read: async (p) => file(p) },
+};
 register((event, filter, h) => { if (event === 'session.append') { hook = h; doors = filter.door; } });
 for (const row of JSON.parse(process.argv[3])) {
-  const sent = doors.includes(row.door) ? await hook({}, row, (r) => r) : row;
+  const sent = doors.includes(row.door) ? await hook($, row, (r) => r) : row;
   console.log(JSON.stringify(sent.message.content));
 }
+if (process.env.ASKED) console.log(asked.length);
 JS
 rows() { bun "$SB/drive.mjs" "$REPO_ROOT/plugins/claude-tools/hooks/clean-results.js" "$(jq -nc --arg t "$TOK" "$DEFS $1")"; }
 DEFS='
@@ -70,4 +85,38 @@ assert_eq "what post-guard has cleaned stays as it is" "$clean" "$(jq -c '[.[]|{
 TOK="$(printf -- '-----%s PRIVATE KEY-----\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2\n-----%s PRIVATE KEY-----' BEGIN END)"
 out="$(rows '[call("a"; {command:"cat <<E\n\($t)\nE\nexit 1"}), result("a"; $t)]')"
 assert_eq "the model wrote a key over several lines: no note" "[REDACTED:Private key block]" "$(first "$out" 2 '.[0].content')"
+TOK="ghp_""0123456789abcdefghij0123456789ABCDEF"
+# ai-tc has a module of its own that replaces secrets in the same rows. Where it runs in this session and its policy is
+# to redact, the row is left to it. An ai-tc that only watches, warns or blocks does not clean a row.
+aitc() { jq -nc --argjson at "${2:-9900000}" "
+  [\"secrets/anthropic-api-key\",\"secrets/aws-access-key\",\"secrets/github-pat\",\"secrets/openai-api-key\",\"secrets/slack-token\",\"secrets/stripe-live-key\",\"secrets-infra/ssh-private-key\"] as \$ids
+  | {\"mod-sessions/s%2F1.json\":{v:1,sessionId:\"s/1\",at:\$at}, \"mod-policy.json\":{version:1,ruleActions:{},categoryActions:{secret:\"redact\",pii:\"warn\"},exceptionRuleIds:[],rules:[\$ids[]|{id:.,category:\"secret\"}]}} | $1"; }
+beside() { AITC="$1" rows '[call("a"; {command:"cat f"}), result("a"; "token=\($t)"), event("delivery"; "t9"), event("prompt"; "t9")]'; }
+left() { out="$(beside "$2")"; assert_eq "beside ai-tc, $1: a result is left to it" "token=$TOK" "$(first "$out" 2 '.[0].content')"; }
+kept() { out="$(beside "$2")"; assert_eq "beside ai-tc, $1: a result is cleaned" "$NOTED" "$(first "$out" 2 '.[0].content')"; }
+left "set to redact" "$(aitc .)"
+assert_eq "beside ai-tc, set to redact: an event during a turn is left to it" "<task-id>t9</task-id> token=$TOK" "$(first "$out" 3 '.[0].text')"
+assert_eq "beside ai-tc, set to redact: an event at the prompt, which its module skips, is cleaned" "<task-id>t9</task-id> $BARE" "$(first "$out" 4 '.[0].text')"
+left "each rule set to redact" "$(aitc '."mod-policy.json" |= (.categoryActions.secret="warn" | .ruleActions=([.rules[]|{(.id):"redact"}]|add))')"
+left "no list of rules, so its own are in force" "$(aitc 'del(."mod-policy.json".rules)')"
+for a in log warn allow block; do kept "set to $a" "$(aitc '."mod-policy.json".categoryActions.secret="'$a'"')"; done
+for id in secrets/{anthropic-api-key,aws-access-key,github-pat,openai-api-key,slack-token,stripe-live-key} secrets-infra/ssh-private-key; do
+  kept "only $id set to warn" "$(aitc '."mod-policy.json".ruleActions={"'$id'":"warn"}')"
+done
+kept "one rule set to block" "$(aitc '."mod-policy.json".ruleActions={"core-pii/x":"block"}')"
+kept "something else set to block, which makes its module skip the text" "$(aitc '."mod-policy.json".categoryActions.pii="block"')"
+kept "a rule switched off" "$(aitc 'del(."mod-policy.json".rules[2])')"
+kept "an exception for a kind of secret" "$(aitc '."mod-policy.json".exceptionRuleIds=["secrets/github-pat"]')"
+kept "its module not running" "$(aitc 'del(."mod-sessions/s%2F1.json")')"
+kept "its module last seen 15 minutes ago" "$(aitc . 9100000)"
+kept "a note from the future" "$(aitc . 10000001)"
+kept "a note of another session" "$(aitc '."mod-sessions/s%2F1.json".sessionId="x"')"
+kept "a note of another version" "$(aitc '."mod-sessions/s%2F1.json".v=2')"
+KIND=directory kept "something that is not a file in its place" "$(aitc .)"
+HOMELESS=1 kept "no HOME" "$(aitc .)"
+kept "no policy file" "$(aitc 'del(."mod-policy.json")')"
+kept "a policy of another version" "$(aitc '."mod-policy.json".version=2')"
+kept "a policy that is not JSON" "$(aitc '."mod-policy.json"="{"')"
+SIZE=5000000 kept "a policy file that is too large" "$(aitc .)"
+assert_eq "without a secret, no file of ai-tc is read" 0 "$(ASKED=1 AITC="$(aitc .)" rows '[call("a"; {command:"x"}), result("a"; "all good")]' | tail -1)"
 t_summary
