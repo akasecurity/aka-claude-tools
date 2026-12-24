@@ -18,8 +18,9 @@
  * owns lib/trusted-bootstrap.json (the trusted-bootstrap sidecar, unlike org-egress and
  * secret-patterns which are shared with leak-guard/mcp-guard): a narrow, install-compiled
  * allowlist of `curl <allowed flags> <https url under a rule> | bash|sh` forms that
- * guard-core exempts from the pipe-to-shell block. Read only when the command contains a
- * `|`, so the common no-pipe Bash call never pays for the file read.
+ * guard-core exempts from the pipe-to-shell block. The same file holds CT_TEXT_COMMANDS, the
+ * commands whose here-document is only a text. Read only when the command contains a `|` or
+ * `<<`, so the common Bash call never pays for the file read.
  *
  * Protocol: deny → exit 2 (Claude Code blocks); alert/allow → exit 0.
  *
@@ -61,10 +62,9 @@ const PIPE_TO_SHELL_RAW = /\|&?\s*(?:(?:\S*\/)?env\s+(?:\S+\s+)*)?(?:\S*\/)?(?:s
 const STARTUP_WRITE_RAW = /(?:>|\btee\b|\bsed\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bdd\b)[^\n]*\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b/;
 const SEARCH_EXEC_RAW = /(?:^|[\s'"])--(?:pre|hostname-bin)(?![\w-])|RIPGREP_CONFIG_PATH=/;
 // ── Heredoc bodies ─────────────────────────────────────────────────────────────────────
-// A heredoc body fed to a data consumer (cat, tee, oharness send --stdin, python3 -, git commit -F -)
-// is text, not shell: a handoff note that mentions `curl … | bash` or `.zshenv` is not that
-// command. guard-core's structural rules read raw text, so they see the body as commands. A body
-// fed to a shell (sh/bash/zsh/…, ssh, eval, source) IS code and stays visible to every rule.
+// guard-core decides for its own rules and the secret scan which heredoc bodies are only text. The two rules below
+// (pkill order, rm over the temp folders) catch slips, not attacks, so they skip the body of every command that
+// is not a shell: a message that mentions `rm -rf /tmp/*` is not that command.
 const HEREDOC_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'ssh', 'eval', 'source', '.', 'exec']);
 const HEREDOC_WRAPPERS = new Set(['sudo', 'env', 'command', 'nohup', 'time', 'rtk', 'xargs', 'doas']);
 
@@ -79,31 +79,23 @@ function heredocConsumer(before: string): string {
   return '';
 }
 
-// `code` is the command with data bodies removed; `flat` keeps them, appended to the line that
-// opened them with shell metacharacters blanked: secret scanning still sees every byte, the
-// structural rules see only inert words.
-function splitDataHeredocs(cmd: string): { code: string; flat: string; hasData: boolean } {
+// The command without the heredoc bodies that no shell reads.
+function withoutDataHeredocs(cmd: string): string {
   const code: string[] = [];
-  const flat: string[] = [];
-  let hasData = false;
   const pending: { tag: string; dash: boolean; data: boolean }[] = [];
   for (const line of cmd.split('\n')) {
     if (pending.length) {
       const { tag, dash, data } = pending[0];
-      const end = (dash ? line.replace(/^\t+/, '') : line) === tag;
-      if (end) pending.shift();
-      if (!data) { code.push(line); flat.push(line); }
-      else if (!end) flat[flat.length - 1] += ' ' + line.replace(/[|<>&;()`'"\\$#]/g, ' ');
+      if ((dash ? line.replace(/^\t+/, '') : line) === tag) pending.shift();
+      if (!data) code.push(line);
       continue;
     }
-    code.push(line); flat.push(line);
+    code.push(line);
     for (const m of line.matchAll(/(?<!<)<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g)) {
-      const data = !HEREDOC_SHELLS.has(heredocConsumer(line.slice(0, m.index)));
-      if (data) hasData = true;
-      pending.push({ tag: m[3], dash: m[1] === '-', data });
+      pending.push({ tag: m[3], dash: m[1] === '-', data: !HEREDOC_SHELLS.has(heredocConsumer(line.slice(0, m.index))) });
     }
   }
-  return { code: code.join('\n'), flat: flat.join('\n'), hasData };
+  return code.join('\n');
 }
 
 const CORE_MISSING_NOTICE = '⚠️ command-guard: the guard-core library is missing, unreadable or incompatible — only conservative fallback checks ran. Reinstall to restore config/hooks/lib/guard-core.js.';
@@ -232,7 +224,7 @@ const TEMP_WRAPPERS: Record<string, string> = { sudo: 'ughpCDRTU', doas: 'Cu', e
 const baseName = (t: string) => t.slice(t.lastIndexOf('/') + 1);
 
 function globCommands(cmd: string): GlobWord[][] {
-  const s = splitDataHeredocs(cmd).code; // data bodies are text; a body fed to a shell stays
+  const s = withoutDataHeredocs(cmd); // data bodies are text; a body fed to a shell stays
   const cmds: GlobWord[][] = [];
   let cur: GlobWord[] = [];
   let w: GlobWord | null = null;
@@ -421,7 +413,7 @@ function loadOrgTier(): OrgTier {
 //                                          warning — a stale list still narrows exposure; it
 //                                          just may not reflect the latest CT_TRUSTED_BOOTSTRAP_URLS.
 // Never throws: every failure path returns rules: [] rather than propagating.
-function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
+function loadTrustedBootstrap(): { rules: BootstrapRule[]; textCommands?: string[]; warn?: string } {
   let raw: string;
   try {
     raw = readFileSync(new URL('./lib/trusted-bootstrap.json', import.meta.url), 'utf-8');
@@ -435,6 +427,8 @@ function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
     return { rules: [], warn: BOOTSTRAP_UNREADABLE_NOTICE };
   }
   const rules = (sc as { rules: unknown }).rules as BootstrapRule[];
+  const named = (sc as { textCommands?: unknown }).textCommands;
+  const textCommands = Array.isArray(named) ? named.filter((t): t is string => typeof t === 'string') : [];
   const sourceHash = (sc as { sourceHash?: unknown }).sourceHash;
   let stale = false;
   if (typeof sourceHash === 'string' && sourceHash) {
@@ -444,7 +438,17 @@ function loadTrustedBootstrap(): { rules: BootstrapRule[]; warn?: string } {
       stale = createHash('sha256').update(cfg).digest('hex') !== sourceHash;
     } catch { /* config gone/unreadable → can't compare; treat as not-stale */ }
   }
-  return stale ? { rules, warn: BOOTSTRAP_STALE_NOTICE } : { rules };
+  return stale ? { rules, textCommands, warn: BOOTSTRAP_STALE_NOTICE } : { rules, textCommands };
+}
+
+// A plugin has no aka-claude-tools.config, so there CT_TEXT_COMMANDS comes from the environment (the "env" of
+// Claude Code's settings.json). The same characters as the installer accepts; anything else is not used, loudly.
+function envTextCommands(raw: string | undefined): { textCommands: string[]; warn?: string } {
+  if (!raw || !raw.trim()) return { textCommands: [] };
+  if (!/^[A-Za-z0-9._, -]+$/.test(raw)) {
+    return { textCommands: [], warn: '⚠️ command-guard: CT_TEXT_COMMANDS is not used: it may hold only command words (A-Z a-z 0-9 . _ -) with spaces, separated by commas.' };
+  }
+  return { textCommands: raw.split(',').map((t) => t.trim().replace(/ +/g, ' ')).filter(Boolean) };
 }
 
 // The session's project directory, from the hook input's `cwd`. Only an absolute path is
@@ -550,12 +554,20 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   } catch { scanSecrets = true; auditLog = true; }
 
   // Only a pipe-bearing command can possibly match the bootstrap exemption (it's exactly
-  // `curl ... | bash|sh`), so the sidecar read is skipped entirely on every other Bash call.
+  // `curl ... | bash|sh`), and only one with a here-document can use the text commands, so the
+  // sidecar read is skipped entirely on every other Bash call.
   let trustedBootstrap: BootstrapRule[] = [];
-  if (command.includes('|')) {
+  let textCommands: string[] = [];
+  if (command.includes('|') || command.includes('<<')) {
     const tb = loadTrustedBootstrap();
     trustedBootstrap = tb.rules;
+    textCommands = tb.textCommands ?? [];
     if (tb.warn) say(P + tb.warn);
+  }
+  if (command.includes('<<') && isPluginInstall()) {
+    const own = envTextCommands(env.CT_TEXT_COMMANDS);
+    textCommands = [...textCommands, ...own.textCommands];
+    if (own.warn) say(P + own.warn);
   }
 
   // parsePatterns() is called INSIDE this try (not hoisted above it): a throw here must
@@ -564,18 +576,8 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
   let d: ReturnType<Core['evaluateBash']>;
   try {
     patterns = core.parsePatterns(loadPatternsRaw());
-    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap, ...(scanner ? { scanner } : {}) };
-    const hd = splitDataHeredocs(command);
-    if (!hd.hasData) {
-      d = core.evaluateBash(command, ctx);
-    } else {
-      // Structural rules see the command without data bodies; the secret tier sees the bodies
-      // too, but only when an outbound tool is in the command itself.
-      d = core.evaluateBash(hd.code, { ...ctx, scanSecrets: false });
-      if (d && d.kind === 'allow' && scanSecrets && (patterns ? patterns.outbound : FALLBACK_OUTBOUND).test(hd.code)) {
-        d = core.evaluateBash(hd.flat, ctx);
-      }
-    }
+    const ctx = { patterns, org: loadOrgTier(), scanSecrets, trustedBootstrap, textCommands, ...(scanner ? { scanner } : {}) };
+    d = core.evaluateBash(command, ctx);
     // Only allow/block are valid Bash decisions; anything else (including `rewrite`) is a
     // malformed decision and takes the core-unavailable path.
     if (!d || typeof d !== 'object' || !Array.isArray(d.notices) || (d.kind !== 'allow' && d.kind !== 'block')) {
@@ -640,7 +642,7 @@ async function main(raw: string, env: HookEnv, say: Say, seen: { command?: strin
 class Exit { constructor(readonly code: 0 | 2) {} }
 function exit(code: 0 | 2): never { throw new Exit(code); }
 
-/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR is the only key read). `scanner` stands in for the trufflehog scan
+/** Evaluates one PreToolUse hook input. `env` stands in for process.env (CLAUDE_CONFIG_DIR, and CT_TEXT_COMMANDS in a plugin, are the only keys read). `scanner` stands in for the trufflehog scan
  * (the guard server passes one that only notes that a scan is needed).
  * Returns the exit code (0 allow, 2 block) and the stderr text the hook would print. Never throws. */
 export async function run(raw: string, env: HookEnv, scanner?: SecretScanner): Promise<{ code: 0 | 2; stderr: string }> {

@@ -66,6 +66,20 @@ assert_ok "(b) mcp-policy.json sourceHash == sha256_file(config)" \
 assert_ok "(b) trusted-bootstrap.json sourceHash == sha256_file(config)" \
   bash -c "[ \"\$(jq -r .sourceHash '$TB')\" = \"$EXPECT_HASH\" ]"
 
+# ── (b-2) CT_TEXT_COMMANDS lands in command-guard's sidecar, trimmed ──
+inst "command-guard" 'CT_TEXT_COMMANDS=" mytool  send, notes add ,"'
+assert_ok "(b-2) CT_TEXT_COMMANDS: install succeeds" bash -c "[ $RC -eq 0 ]"
+assert_ok "(b-2) textCommands == [mytool send, notes add]" \
+  bash -c "jq -e '.textCommands == [\"mytool send\",\"notes add\"] and .rules == []' '$PROFILE/hooks/lib/trusted-bootstrap.json' >/dev/null"
+inst "command-guard" 'CT_TEXT_COMMANDS="mytool; rm"'
+assert_ok "(b-2) other characters abort" bash -c "[ $RC -ne 0 ]"
+assert_grep "(b-2) other characters: dies naming CT_TEXT_COMMANDS" 'CT_TEXT_COMMANDS' "$SB/log"
+
+inst "command-guard" 'CT_TEXT_COMMANDS="mytool send"; false'
+assert_ok "(b-2) a config that fails after the key: compiled" \
+  bash -c "jq -e '.textCommands == [\"mytool send\"]' '$PROFILE/hooks/lib/trusted-bootstrap.json' >/dev/null"
+assert_ok "(b-2) … and not reported as inactive" bash -c "! grep -q 'CT_TEXT_COMMANDS NOT compiled' '$SB/log'"
+
 # ── (c) invalid input dies, naming the key ──────────────────────────────────────
 inst "command-guard mcp-guard" 'CT_MCP_ALLOW="bad name"'
 assert_ok "(c) invalid server name (space) aborts" bash -c "[ $RC -ne 0 ]"
@@ -111,6 +125,7 @@ assert_ok "(d) empty-keys install succeeds" bash -c "[ $RC -eq 0 ]"
 MP="$PROFILE/hooks/lib/mcp-policy.json"; TB="$PROFILE/hooks/lib/trusted-bootstrap.json"
 assert_ok "(d) allow == []" bash -c "jq -e '.allow == []' '$MP' >/dev/null"
 assert_ok "(d) deny == []"  bash -c "jq -e '.deny == []' '$MP' >/dev/null"
+assert_ok "(d) textCommands == []" bash -c "jq -e '.textCommands == []' '$TB' >/dev/null"
 assert_ok "(d) rules == []" bash -c "jq -e '.rules == []' '$TB' >/dev/null"
 
 # ── (e) deselecting every guard removes both sidecars along with the rest of lib/ ──

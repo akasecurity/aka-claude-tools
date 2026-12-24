@@ -121,6 +121,10 @@ not a bare sandbox. Prefer a walkthrough? See the [safe-setup carousel](media/de
   readable only by you) instead of starting bun for every tool call; it exits after 10 idle
   minutes. A web query (leak-guard), an outbound command, which may need a trufflehog scan, and any
   call it can't answer run the guard the usual way. `CT_GUARD_SERVER=0` in the environment turns it off.
+- **A message of your own is blocked?** command-guard checks a longer text that you pass to a command
+  (`mytool send <<'EOF' …`) like a command, so a message that mentions `curl … | bash` is stopped. Name the
+  tool in the `env` of your `~/.claude/settings.json`: `"env": { "CT_TEXT_COMMANDS": "mytool send, notes add" }`.
+  The rules are those of the [full kit's setting](#configuring-the-opt-in-env-keys).
 - **Plugin ≠ the full kit.** A plugin can't ship the credential-read denies, the `rtk-safe` output
   rewriter (it needs a `permissions.allow` settings merge a plugin manifest can't apply), or the
   status line. For the fully hardened, isolated profile, install the full kit — see
@@ -157,7 +161,7 @@ Prefer a visual tour? See the [what's-inside carousel](media/decks/whats-inside.
 | `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, and credentials being shipped out. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
 | `mcp-guard` | Applies your MCP server allow/deny lists (`CT_MCP_ALLOW` / `CT_MCP_DENY`) and blocks MCP tool inputs carrying anything shaped like a secret. It runs on every MCP call, so it checks key shapes and your org markers only; trufflehog stays on the Bash and web egress guards, for latency. The plugin install scans only; the lists come with the full kit. | on |
 | `post-guard` | Redacts anything shaped like a secret from what a file read, a web fetch, a web search, or an MCP tool call returns, rewriting the output before the model sees it — a PostToolUse hook, so it rewrites rather than blocks. Also warns, via Claude Code's `systemMessage` channel and to the model itself as additional context (never blocks), when fetched, searched, or MCP-returned content carries a prompt-injection phrase like "ignore previous instructions". An MCP resource block's own text is scanned like any other text; only image data and a resource's binary blob field are never scanned. | on |
-| `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
+| `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to text with the shape of a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
 | `rtk-safe` | Compresses supported standalone commands, including `grep`/`rg`. Native flags, exit codes and regex dialect are preserved, but long result sets are **summarized**: you get the first ~25 matches plus an exact count of what was hidden and a `rtk recall` handle to retrieve it. Requires stable [`rtk`](https://github.com/rtk-ai/rtk) ≥ 0.49.0; otherwise leaves commands unchanged. Leaves `head`, `-h`/`--help`, and anything with a shell operator or substitution untouched, and preserves project scripts and interpreter selection. `rg`'s auto-approval requires `command-guard`. | on |
 | `statusline` | A status bar with live context-fill and rate-limit gauges. | on |
 | `shell-audit` | On-demand, read-only scan of your shell startup for hardcoded creds, risky hooks, and stale aliases. | on |
@@ -190,9 +194,9 @@ Four of the additions above read per-environment policy from
 [`shared/aka-claude-tools.config.example`](shared/aka-claude-tools.config.example) (copied to
 `aka-claude-tools.config` in your profile on first install): `leak-guard` and `command-guard`
 (`CT_EGRESS_PATTERNS`), `harness-pointer` (`CT_BLOCKED_CMDS`), `mcp-guard` (`CT_MCP_ALLOW` /
-`CT_MCP_DENY`), and `command-guard`'s bootstrap allowlist (`CT_TRUSTED_BOOTSTRAP_URLS`). Every
-key ships empty, so those policy tiers are inactive until you set one. The guards' built-in
-checks run regardless: `mcp-guard`'s secret scan of every MCP tool input is always on, as are
+`CT_MCP_DENY`), and `command-guard`'s bootstrap allowlist (`CT_TRUSTED_BOOTSTRAP_URLS`) and text
+commands (`CT_TEXT_COMMANDS`). Every key ships empty, so those policy tiers are inactive until you
+set one. The guards' built-in checks run regardless: `mcp-guard`'s secret scan of every MCP tool input is always on, as are
 the credential scans and structural blocks in `leak-guard` and `command-guard`. Edit the file,
 then re-run `./install.sh` to compile it into the sidecars the hooks read at runtime.
 
@@ -200,6 +204,14 @@ then re-run `./install.sh` to compile it into the sidecars the hooks read at run
   segment after `mcp__` in a tool name, e.g. `mcp__searxng__web_search` → `searxng`), matched
   case-insensitively. `CT_MCP_DENY` always blocks a listed server; a non-empty `CT_MCP_ALLOW`
   also blocks every server not on it.
+- **`CT_TEXT_COMMANDS`** (command-guard) — comma-separated commands of your own that only take a text,
+  by their first words, e.g. `CT_TEXT_COMMANDS="mytool send, notes add"`. command-guard reads a
+  here-document like a command unless its reader is known to only write, keep or print it; this adds
+  yours. It counts for the command on its own, not in or after a block or a loop, or in a pipe. Common shells,
+  interpreters and commands that run another one are ignored on the list, but no such list is
+  complete: name only commands that never run what they read. The plugin reads this one key from the
+  environment instead, for example from `env` in Claude Code's `settings.json`. With the kit and the plugin in
+  one profile both guards run, so set it in both places.
 - **`CT_TRUSTED_BOOTSTRAP_URLS`** (command-guard) — space-separated `https://host/path/` prefixes
   (trailing slash required; the host needs at least two labels, and path segments use only
   `A-Z a-z 0-9 . _ ~ -`, never `.` or `..`). The **only** exempted shape is `curl <-f/-s/-S in
@@ -363,9 +375,9 @@ The guards skip trufflehog for a text of at most 8,000 bytes that holds nothing 
 keywords, and nothing it would decode first. A few keywords that ordinary text is full of, such as `github` or
 `https://`, count only together with a value in the shape of a matching secret. The kit's own secret patterns
 check every text the guards scan. This needs a keyword list for the installed trufflehog version, and the kit
-and the plugin ship the one for 3.100.1. With another version trufflehog gets every outbound command and web
-query the guards scan, which is slower, and a guard warns `trufflehog prefilter off` once a day. The warning
-says to run `guard-core keywords refresh`; in this kit the command that builds the list for your version is:
+and the plugin ship the one for 3.101.0. With another version trufflehog gets every outbound command and web
+query the guards scan. That is slower, but no check is lost. A guard then warns `trufflehog prefilter off` once
+a day. In this kit, the `keywords refresh` command it names is:
 
 ```bash
 npx @akasecurity/claude-tools keywords refresh <profile folder>   # default: ~/.claude
@@ -375,7 +387,7 @@ With Homebrew or a global install the command is `aka-claude-tools keywords refr
 `./install.sh --keywords-refresh`. It needs `bun`, `git`, `go` and `trufflehog` on your PATH, clones the
 trufflehog source from GitHub and runs Go code from it. The list goes into the profile's `hooks/lib` and is
 covered by the integrity check. Re-running the installer removes it, so refresh again afterwards. The plugin
-install has no such command: with a trufflehog version other than 3.100.1 trufflehog gets every outbound
+install has no such command: with a trufflehog version other than 3.101.0 trufflehog gets every outbound
 command and web query its guards scan.
 
 ## Acknowledgments

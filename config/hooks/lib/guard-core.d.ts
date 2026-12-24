@@ -4,6 +4,8 @@ export interface Notice {
 	level: "warn" | "alert";
 	code: string;
 	message: string;
+	/** With `scanner-unavailable`: whether there is no trufflehog, or it did not finish the scan. */
+	reason?: "not-installed" | "failed";
 }
 export type Decision = {
 	kind: "allow";
@@ -34,8 +36,9 @@ export interface StructuralResult {
  * `opts.trustedBootstrap` exempts one exact curl-to-shell install form from pipe-to-shell (see
  * bootstrap.ts). The exemption exists only on the tokenized path; the raw fallback never applies it.
  */
-export declare function structuralChecks(command: string, opts?: {
+export declare function structuralChecks(whole: string, opts?: {
 	trustedBootstrap?: BootstrapRule[];
+	textCommands?: string[];
 }): StructuralResult;
 export interface PatternSet {
 	outbound: RegExp;
@@ -48,7 +51,8 @@ export interface PatternSet {
 /** Validate secret-patterns data. Any missing/empty/invalid part → null (callers fail closed). */
 export declare function parsePatterns(raw: unknown): PatternSet | null;
 export declare const DEFAULT_PATTERNS: PatternSet | null;
-export type SecretScanner = (text: string) => "found" | "clean" | "unavailable";
+/** `unavailable`: there is no scanner. `failed`: there is one, but it did not scan the whole text. */
+export type SecretScanner = (text: string) => "found" | "clean" | "unavailable" | "failed";
 /** Local trufflehog. --no-verification is load-bearing: verifying sends the secret to the provider. */
 export declare const trufflehogScanner: SecretScanner;
 export interface OrgTier {
@@ -62,6 +66,7 @@ export interface EvalContext {
 	org?: OrgTier;
 	scanSecrets?: boolean;
 	trustedBootstrap?: BootstrapRule[];
+	textCommands?: string[];
 }
 export declare function evaluateBash(command: string, ctx?: EvalContext): Decision;
 export declare function evaluateWebQuery(text: string, ctx?: EvalContext): Decision;

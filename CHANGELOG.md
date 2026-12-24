@@ -8,6 +8,11 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.6.1] Here-documents are read more strictly
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 ### Changed
 - **Three of the plugin's guards are answered by a resident guard server.** command-guard, mcp-guard and post-guard no
   longer start bun and load the guard for every tool call: the plugin launcher hands the call to a small
@@ -15,8 +20,24 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
   (`hooks/guard-server.ts`) over a unix socket in an owner-only `~/.aka-claude-tools/run/`. The answer (exit code,
   stderr, stdout) is the same as the one-shot guard's. The server runs no scan: an outbound command that gets as
   far as trufflehog runs `bun <guard>.ts` as before. So does every call without a complete answer (no server yet, no
-  perl, a stale socket, no answer within 5 seconds, a guard file changed on disk, a payload over 1 MiB). Set
-  `CT_GUARD_SERVER=0` to turn it off. leak-guard and installer-registered hooks are unchanged.
+  perl, a stale socket, no answer within 5 seconds, a guard file changed on disk, a payload over 1 MiB, a
+  here-document while `CT_TEXT_COMMANDS` is set). Set `CT_GUARD_SERVER=0` to turn it off. leak-guard and
+  installer-registered hooks are unchanged.
+- **The kit and the plugin ship trufflehog's keyword list for 3.101.0** instead of 3.100.1. With another version, run
+  `aka-claude-tools keywords refresh` to keep the guards from handing trufflehog every text.
+- **`CT_TEXT_COMMANDS` names commands of your own that only take a text**, such as `mytool send`, so that a message
+  which mentions a dangerous command is not blocked. Empty by default. The kit reads it from
+  `aka-claude-tools.config`, the plugin from the environment (`env` in Claude Code's `settings.json`).
+- **The daily `trufflehog prefilter off` notice says what it means:** the guards are slower, and no check is lost.
+
+### Fixed
+- **command-guard reads here-documents more strictly.** The text of one is checked like a command unless its reader only
+  writes, keeps or prints it, such as `cat`, `tee`, a commit message or a pull request. **If you have a command of your
+  own that takes a message this way,** a message that mentions a dangerous command can be blocked now where it was not
+  before: name the command in `CT_TEXT_COMMANDS`. The text of a Python program is scanned for secrets when it names an
+  outbound tool, and so is a text that the same command sends away, for example with `git push`, `gh`, `scp` or `ssh`.
+- **prompt-guard no longer warns about encoded text that only holds a word such as `bash`, `curl` or `example.sh`.** It
+  now looks for the shape of a command, such as a pipe into a shell or `bash -c`, and names less than before.
 
 ## [0.6.0] The guards run trufflehog less often
 
@@ -515,7 +536,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/akasecurity/aka-claude-tools/compare/v0.5.6...v0.5.7
