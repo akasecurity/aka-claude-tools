@@ -8,6 +8,10 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+### Fixed
+- **A secret in a result over 5 million characters is replaced too.** Such a result was passed on unchecked, with a warning.
+  The warning is now only for a result that is nested too deeply to check.
+
 ## [0.7.0] Secrets met by accident stay out of the model, unsaved git work is kept
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the

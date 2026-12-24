@@ -11,7 +11,7 @@
  *     the response in its ORIGINAL shape via the Claude Code PostToolUse hook fields
  *     (`updatedMCPToolOutput` for `mcp__*`, `updatedToolOutput` for every other tool). The first
  *     marker tells the model that the marker is no reason to rotate anything, unless the model
- *     wrote it itself for this call, or a part of the result was too large to scan.
+ *     wrote it itself for this call, or a part of the result was not scanned.
  *     Skipped for a tool ai-tc's own PostToolUse hook already covers in this profile — under
  *     Claude Code that's Bash, Read and WebFetch (see guard-core's coexistencePolicy/redactOutput);
  *     the other tools are never covered there, so this hook keeps redacting them regardless of
@@ -167,11 +167,11 @@ function injectionScanText(tool: string, resp: unknown): string {
 // (unlike the block walk above) unable to know to skip an image/blob field nested inside
 // it; that tradeoff only applies to a response shape this addition doesn't recognise.
 //
-// One oversized block does NOT disable redaction for the rest of the response: each block
+// One block that is nested too deeply does NOT disable redaction for the rest of the response: each block
 // is scanned independently. Of a block whose scan aborts (truncatedScan) only the text is tried
-// again; if that aborts too, the block stays as it was, while every OTHER, normally-sized block in the same array is
+// again; if that aborts too, the block stays as it was, while every OTHER block in the same array is
 // still redacted and counted. The caller emits both the "redacted N" notice (if count > 0)
-// and the "too large to scan" notice (if truncatedScan) — they are not mutually exclusive.
+// and the "nested too deeply to scan" notice (if truncatedScan) — they are not mutually exclusive.
 const MCP_TEXT_BLOCKS = new Set<unknown>(['text', 'resource', 'resource_link']);
 function redactMcpResponse(resp: unknown, redact: Redact): Redacted {
   const blocks = mcpContentBlocks(resp);
@@ -189,7 +189,7 @@ function redactMcpResponse(resp: unknown, redact: Redact): Redacted {
     for (const l of r.labels) labels.add(l);
     return r.value;
   };
-  // A block that is too large or too deep as a whole: at least its text is cleaned.
+  // A block that is too deep as a whole: at least its text is cleaned.
   const textOnly = (block: Record<string, unknown>): unknown => {
     if (typeof block.text === 'string') return { ...block, text: take(redact(block.text)) };
     const res = block.resource as Record<string, unknown> | null | undefined;
@@ -244,7 +244,7 @@ function redactToolResponse(tool: string, resp: unknown, redact: Redact): Redact
 function redactPass(tool: string, input: HookInput, core: Core, note: boolean): Redacted {
   let first = true;
   return redactToolResponse(tool, input.tool_response, (value) => {
-    const r = core.redactValue(value, core.DEFAULT_PATTERNS, { note: note && first, input: input.tool_input });
+    const r = core.redactValue(value, core.DEFAULT_PATTERNS, { note: note && first, input: input.tool_input, maxChars: Infinity });
     if (r.count > 0) first = false; // one note for all blocks of an MCP result
     return r;
   });
@@ -360,11 +360,11 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
     try {
       const isMcp = tool.startsWith('mcp__');
       let r = redactPass(tool, input, core, true);
-      // What was not scanned, too large or an image, may hold the secret, so nobody may say that nothing
+      // What was not scanned, too deep or an image, may hold the secret, so nobody may say that nothing
       // got out. guard-core knows this for one block only.
       if ((r.truncatedScan || r.skipped) && r.count > 0) r = redactPass(tool, input, core, false);
       // Not mutually exclusive: an mcp response can have SOME blocks redacted (count > 0)
-      // and ALSO one oversized block that aborted (truncatedScan) — both notices fire, and
+      // and ALSO one block too deep to scan that aborted (truncatedScan) — both notices fire, and
       // the rewrite still ships whatever WAS successfully redacted. For every other tool,
       // redactValue's own truncatedScan is a full-abort (count is always 0 there), so this
       // is unchanged behavior for them: only the truncated notice fires, never a rewrite.
@@ -383,7 +383,7 @@ async function main(read: () => string, say: Say, print: Say): Promise<void> {
         }
       }
       if (r.truncatedScan) {
-        const msg = 'output too large to scan; passed through unredacted.';
+        const msg = 'output nested too deeply to scan; passed through unredacted.';
         say(P + msg);
         systemMessageLines.push(P + msg);
       }

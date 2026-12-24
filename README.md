@@ -250,7 +250,7 @@ setting any of them.
 A key or token in the result of a tool is replaced by a marker such as `[REDACTED:GitHub token]` before the model gets it. The
 first marker also says that the value was removed from this result on your computer and that the marker is no reason to rotate
 anything, so Claude goes on with its task. That sentence is left out when Claude itself wrote the value for that call, or when a part of the result
-was not checked: an image, other binary data, or a text that is too large.
+was not checked: an image, other binary data, or a result that is nested too deeply.
 
 | Where | Plugin | Profile made by the installer |
 |---|---|---|
