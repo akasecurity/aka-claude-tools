@@ -362,8 +362,13 @@ map of the repo lives at [`llms.txt`](llms.txt).
 
 ## Beyond Claude Code
 
-This is the Claude Code kit. A Codex counterpart is in the works, plus an agent
-**harness** that drives a disciplined, probe-gated engineering loop inside a profile.
+The AKA tool kits are siblings of each other, one for each coding agent. This one is for Claude Code.
+The others are for [Codex](https://github.com/akasecurity/aka-codex-tools),
+[Pi](https://github.com/akasecurity/aka-pi-tools),
+[OpenCode](https://github.com/akasecurity/aka-opencode-tools) and
+[Antigravity](https://github.com/akasecurity/aka-agy-tools). They hold the guards only and have no release yet.
+
+Also in the works is an agent **harness** that drives a disciplined, probe-gated engineering loop inside a profile.
 
 ## Requirements
 
