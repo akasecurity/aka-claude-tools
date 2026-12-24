@@ -9,11 +9,25 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 ## [Unreleased]
 
 ### Added
+- **Work that git has not saved is copied before a command throws it away,** such as `git reset --hard`, `git checkout --
+  <file>` or `git clean -f`. The command runs, and Claude is told how to get a file back. The copies are in the repo under
+  `refs/aka/saved` for a week, the newest 50 for longer. Not copied: files that git ignores, more than 200 MB, and more than
+  2,000 files at once.
+- **A command that deletes your home folder or a system folder is stopped.**
 - **post-guard also cleans what a shell command prints.** A key or token in the output of a command is replaced before the
   model reads it, as in the output of the other tools. Not covered: the output of a command that fails, because Claude Code
   lets no hook replace it. With ai-tc installed, it is left to ai-tc.
 
+### Changed
+- **The rule for shared temp folders is narrower.** `rm /tmp/x3-*` with a short prefix of one's own passes; `/tmp/*` and
+  `/tmp/tmp.*` are still stopped.
+- **The rule for `pkill` on macOS stops only an option behind the pattern.** Two patterns, a comment behind it and `pgrep`
+  pass.
+- **`git fetch` starts no trufflehog scan any more,** nor does an option `--fetch`. Known key shapes are still checked.
+  A secret that only trufflehog knows is no longer found in such a command.
+
 ### Fixed
+- **A `BEGIN PRIVATE KEY` line without a key may be sent,** for example in a search for that text.
 - **A private key that is cut off is replaced as a whole.** With line numbers or other text in front of each line, only its
   first line was replaced before.
 - **Text that only looks like a key stays:** a `BEGIN PRIVATE KEY` line in source code, and a public SSH key that stands alone.

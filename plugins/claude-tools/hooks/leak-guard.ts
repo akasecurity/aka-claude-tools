@@ -70,6 +70,9 @@ const BLOCK_MSG: Record<RuleId, string> = {
   'pipe-to-shell': 'egress blocked (leak-guard): query was rejected by a structural rule (pipe-to-shell).',
   'startup-write': 'egress blocked (leak-guard): query was rejected by a structural rule (startup-write).',
   'search-exec': 'egress blocked (leak-guard): query was rejected by a structural rule (search-exec).',
+  'whole-folder-delete': 'egress blocked (leak-guard): query was rejected by a structural rule (whole-folder-delete).',
+  'shared-temp-delete': 'egress blocked (leak-guard): query was rejected by a structural rule (shared-temp-delete).',
+  'pkill-order': 'egress blocked (leak-guard): query was rejected by a structural rule (pkill-order).',
   // Not reachable via evaluateWebQuery either (MCP-only rules from guard-core 0.3.0's
   // evaluateMcpInput); kept here so the map stays total. mcp-guard owns
   // these surfaces.

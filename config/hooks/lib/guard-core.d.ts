@@ -1,7 +1,7 @@
 export type Harness = "claude" | "codex" | "antigravity" | "grok";
-export type RuleId = "pipe-to-shell" | "startup-write" | "search-exec" | "patterns-unavailable" | "secret-detected" | "org-marker" | "credential-shape" | "mcp-server-denied" | "mcp-server-not-allowed" | "mcp-input-unscannable";
+export type RuleId = "pipe-to-shell" | "startup-write" | "search-exec" | "whole-folder-delete" | "shared-temp-delete" | "pkill-order" | "patterns-unavailable" | "secret-detected" | "org-marker" | "credential-shape" | "mcp-server-denied" | "mcp-server-not-allowed" | "mcp-input-unscannable";
 export interface Notice {
-	level: "warn" | "alert";
+	level: "info" | "warn" | "alert";
 	code: string;
 	message: string;
 	/** With `scanner-unavailable`: whether there is no trufflehog, or it did not finish the scan. */
@@ -70,6 +70,28 @@ export interface EvalContext {
 }
 export declare function evaluateBash(command: string, ctx?: EvalContext): Decision;
 export declare function evaluateWebQuery(text: string, ctx?: EvalContext): Decision;
+export interface Discard {
+	dir: string | null;
+	paths: string[] | null;
+	untracked: boolean;
+	ignored: boolean;
+}
+/** The git commands in `command` that can throw work away, and the folder each one runs in. */
+export declare function discardsWork(command: string, cwd: string): Discard[];
+export interface KeepOptions {
+	maxBytes?: number;
+	maxFiles?: number;
+	copies?: number;
+	minAgeMs?: number;
+	timeoutMs?: number;
+	tellLater?: boolean;
+}
+/** Keeps a copy of the work that `command` can throw away. One notice for each folder with something to lose. */
+export declare function keepUnsavedWork(command: string, cwd: string, opts?: KeepOptions): Notice[];
+/** The notices stored with `tellLater`, for an agent that can only be told in the output of the command. Each comes once. */
+export declare function keptWork(command: string, cwd: string, opts?: {
+	maxAgeMs?: number;
+}): Notice[];
 export type McpPolicy = {
 	allow?: string[];
 	deny?: string[];

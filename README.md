@@ -40,6 +40,8 @@ adds the guardrails for the obvious foot-guns:
 - **Reading your credentials** (SSH keys, cloud tokens, `.env` files, keychains) → denied.
 - **`curl … | bash`** and friends (piping a web script straight into your shell) → blocked.
 - **Editing your shell startup files** (a common way things quietly persist) → blocked.
+- **Deleting your home folder, a system folder or what other sessions have in the shared temp folder** → blocked.
+- **Throwing away work that git has not saved** (`git reset --hard`, `git clean -f`) → a copy is kept in the repo first, and Claude is told how to get it back.
 - **Secrets leaving in a web request** → matched on your machine and blocked.
 - **Secrets already in the model's context** (what a command printed, a file it read, a page
   it fetched, a search result, an MCP response) → redacted before the model sees them; fetched or MCP content
@@ -158,7 +160,7 @@ Prefer a visual tour? See the [what's-inside carousel](media/decks/whats-inside.
 | `secure-settings` | Denies reads of SSH keys, cloud creds, `.env`, keychains; blocks writes to shell startup files; no auto-loaded MCP servers. | on |
 | `sandbox` | Enables Claude Code's native OS-level sandbox, so Bash and every other tool run confined, not just the Read tool. Claude Code's own sandbox already merges `secure-settings`'s Read-deny credential paths into its filesystem restrictions at runtime, so this addition doesn't duplicate that list itself. While selected it owns `sandbox.enabled` (a manual edit back to `false` is warned about and set back to `true` on the next apply; deselect the addition to actually turn the sandbox off). Changes Bash behavior in every session; needs `bwrap` and `socat` on PATH on Linux (macOS always supported; skipped elsewhere with a notice). | opt-in |
 | `leak-guard` | Scans what the agent sends to the web and blocks anything shaped like a secret. Scanned locally, nothing uploaded to check it. | on |
-| `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, and credentials being shipped out. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
+| `command-guard` | Blocks `curl…\|bash`, edits to your shell startup files, deleting a home, system or shared temp folder, a mistyped `pkill` on macOS, and credentials being shipped out. Copies unsaved git work to `refs/aka/saved` before a command throws it away. An opt-in `CT_TRUSTED_BOOTSTRAP_URLS` allowlist can exempt specific installer-script URLs from the `curl\|bash` block (see [Configuring the opt-in env keys](#configuring-the-opt-in-env-keys) below). | on |
 | `mcp-guard` | Applies your MCP server allow/deny lists (`CT_MCP_ALLOW` / `CT_MCP_DENY`) and blocks MCP tool inputs carrying anything shaped like a secret. It runs on every MCP call, so it checks key shapes and your org markers only; trufflehog stays on the Bash and web egress guards, for latency. The plugin install scans only; the lists come with the full kit. | on |
 | `post-guard` | Redacts anything shaped like a secret from what a shell command prints and what a file read, a web fetch, a web search, or an MCP tool call returns, rewriting the output before the model sees it — a PostToolUse hook, so it rewrites rather than blocks. The output of a command that fails is not covered: Claude Code lets no hook replace it. Also warns, via Claude Code's `systemMessage` channel and to the model itself as additional context (never blocks), when fetched, searched, or MCP-returned content carries a prompt-injection phrase like "ignore previous instructions". An MCP resource block's own text is scanned like any other text; only image data and a resource's binary blob field are never scanned. | on |
 | `prompt-guard` | Scans what YOU just typed, not a tool call: prompt-injection phrasing, a credential paired with a send/upload instruction, and encoded blobs that decode to text with the shape of a shell command. Warns only — never blocks, never edits your prompt, never adds anything to the model's context. | opt-in |
@@ -242,6 +244,30 @@ Full format details and worked examples for all three keys live as comments dire
 setting any of them.
 
 </details>
+
+## Work that git has not saved
+
+Before `git reset --hard`, `git checkout -- <file>`, `git restore`, `git clean -f` or a forced switch, `command-guard` copies the
+files that would be lost into the repo itself, under `refs/aka/saved`. The command then runs as usual. Nothing is copied when
+there is nothing to lose. A copy stays for a week, the newest 50 stay longer.
+
+```bash
+git for-each-ref refs/aka/saved                                    # the copies, the newest last
+git restore --source=<copy> --worktree -- <file>                   # get a file back
+git for-each-ref --format='delete %(refname)' refs/aka/saved | git update-ref --stdin   # remove all copies
+```
+
+Not copied:
+
+- files that git ignores, such as `.env`
+- a file that git does not know yet and that `git reset --hard` overwrites
+- more than 200 MB or 2,000 files at once, or a copy that would take more than 4 seconds
+- what `git stash drop` or `git worktree remove` takes away
+- work lost by a command inside `bash -c "…"` or a script, or in a folder named through a variable set elsewhere
+- a staged version of a file whose content on disk is back at the last commit
+
+A copy keeps the content of a file, not exact permissions such as `600`. The copies stay on your computer unless you push all
+refs, as `git push --mirror` does.
 
 ## Local security-event audit log
 

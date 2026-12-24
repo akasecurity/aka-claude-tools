@@ -2404,6 +2404,488 @@ function scan(text, listDir, timeoutMs = SCAN_TIMEOUT_MS) {
     return "unavailable";
   return r.error || r.status !== 0 ? "failed" : "clean";
 }
+// src/shell/slips.ts
+var HEREDOC_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "ssh", "eval", "source", ".", "exec"]);
+var HEREDOC_WRAPPERS = new Set(["sudo", "env", "command", "nohup", "time", "rtk", "xargs", "doas"]);
+function heredocConsumer(before) {
+  const seg = before.split(/&&|\|\||[;|&(]/).pop() ?? "";
+  for (const w of seg.trim().split(/\s+/)) {
+    if (!w || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith("-"))
+      continue;
+    const base = w.replace(/^['"]|['"]$/g, "").split("/").pop();
+    if (HEREDOC_WRAPPERS.has(base))
+      continue;
+    return base;
+  }
+  return "";
+}
+function withoutDataHeredocs(cmd) {
+  const code = [];
+  const pending = [];
+  for (const line of cmd.split(`
+`)) {
+    if (pending.length) {
+      const { tag, dash, data } = pending[0];
+      if ((dash ? line.replace(/^\t+/, "") : line) === tag)
+        pending.shift();
+      if (!data)
+        code.push(line);
+      continue;
+    }
+    code.push(line);
+    if (!line.includes("<<"))
+      continue;
+    for (const m of [...line.matchAll(/(?<!<)<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g)].slice(0, 20)) {
+      pending.push({ tag: m[3], dash: m[1] === "-", data: !HEREDOC_SHELLS.has(heredocConsumer(line.slice(0, m.index))) });
+    }
+  }
+  return code.join(`
+`);
+}
+var PKILL_WRAPPERS = { sudo: "ughpCDRTU", env: "uSC", command: "", exec: "", nohup: "", time: "", rtk: "", then: "", do: "", else: "", "{": "" };
+var PKILL_VALUE_OPTS = "dFGgPstUu";
+var PKILL_REDIR = /^(?:\d*|&)(?:>>|>&|<&|>|<)/;
+function shellSegments(cmd) {
+  const segs = [];
+  let words = [];
+  let cur = "";
+  let has = false;
+  const endWord = () => {
+    if (has)
+      words.push(cur);
+    cur = "";
+    has = false;
+  };
+  const endSeg = () => {
+    endWord();
+    if (words.length)
+      segs.push(words);
+    words = [];
+  };
+  for (let i = 0;i < cmd.length; i++) {
+    const c = cmd[i];
+    if (c === "\\") {
+      if (cmd[++i] !== `
+`) {
+        cur += cmd[i] ?? "";
+        has = true;
+      }
+      continue;
+    }
+    if (c === "#" && !has) {
+      while (i + 1 < cmd.length && cmd[i + 1] !== `
+`)
+        i++;
+      continue;
+    }
+    if (c === "'") {
+      const j = cmd.indexOf("'", i + 1);
+      const end = j < 0 ? cmd.length : j;
+      cur += cmd.slice(i + 1, end);
+      has = true;
+      i = end;
+      continue;
+    }
+    if (c === '"' || c === "`" || c === "$" && cmd[i + 1] === "(") {
+      let depth = 0;
+      let k = i;
+      const open = c;
+      for (;k < cmd.length; k++) {
+        const d = cmd[k];
+        if (d === "\\") {
+          k++;
+          continue;
+        }
+        if (open === '"') {
+          if (k > i && d === '"' && depth === 0)
+            break;
+          if (d === "$" && cmd[k + 1] === "(")
+            depth++;
+          else if (d === ")" && depth > 0)
+            depth--;
+        } else if (open === "`") {
+          if (k > i && d === "`")
+            break;
+        } else {
+          if (d === "(")
+            depth++;
+          else if (d === ")" && --depth === 0)
+            break;
+        }
+      }
+      cur += cmd.slice(i, k + 1);
+      has = true;
+      i = k;
+      continue;
+    }
+    if (c === "&" && (cmd[i + 1] === ">" || cur !== "" && /[<>]$/.test(cur))) {
+      cur += c;
+      has = true;
+      continue;
+    }
+    if (`;&|()
+`.includes(c)) {
+      endSeg();
+      continue;
+    }
+    if (c === " " || c === "\t") {
+      endWord();
+      continue;
+    }
+    cur += c;
+    has = true;
+  }
+  endSeg();
+  return segs;
+}
+function stripHeredocs(cmd) {
+  const out = [];
+  let pending = [];
+  for (const line of cmd.split(`
+`)) {
+    if (pending.length) {
+      const { tag, dash } = pending[0];
+      if ((dash ? line.replace(/^\t+/, "") : line) === tag)
+        pending.shift();
+      continue;
+    }
+    out.push(line);
+    for (const m of line.matchAll(/(?<!<)<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g))
+      pending.push({ tag: m[3], dash: m[1] === "-" });
+  }
+  return out.join(`
+`);
+}
+function misorderedPkill(cmd, platform = process.platform) {
+  if (platform !== "darwin" || !cmd.includes("pkill"))
+    return false;
+  cmd = stripHeredocs(cmd);
+  for (const raw of shellSegments(cmd)) {
+    const w = [];
+    for (let i = 0;i < raw.length; i++) {
+      const m = PKILL_REDIR.exec(raw[i]);
+      if (m) {
+        if (m[0].length === raw[i].length)
+          i++;
+        continue;
+      }
+      w.push(raw[i]);
+    }
+    let i = 0;
+    for (;; ) {
+      if (i < w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i])) {
+        i++;
+        continue;
+      }
+      const base = (w[i] ?? "").split("/").pop();
+      if (!Object.prototype.hasOwnProperty.call(PKILL_WRAPPERS, base))
+        break;
+      const wrap = PKILL_WRAPPERS[base];
+      i++;
+      while (i < w.length && w[i].startsWith("-") && w[i] !== "--") {
+        i += w[i].length === 2 && wrap.includes(w[i][1]) ? 2 : 1;
+      }
+    }
+    const name = (w[i] ?? "").split("/").pop();
+    if (name !== "pkill")
+      continue;
+    i++;
+    for (;i < w.length; i++) {
+      const t = w[i];
+      if (t === "--") {
+        i++;
+        break;
+      }
+      if (!t.startsWith("-") || t === "-")
+        break;
+      if (/^-(?:\d+|[A-Z]{2,}[A-Z0-9]*)$/.test(t))
+        continue;
+      if (PKILL_VALUE_OPTS.includes(t[t.length - 1]))
+        i++;
+    }
+    if (w.slice(i + 1).some((word) => word.startsWith("-")))
+      return true;
+  }
+  return false;
+}
+var PATTERN_CHARS = new Set(["*", "?", "[", "{"]);
+var WRAPPERS = { sudo: "ughpCDRTU", doas: "Cu", env: "uSC", nice: "n", xargs: "nIiLPsEd", command: "", exec: "", builtin: "", nohup: "", time: "", rtk: "", then: "", do: "", else: "", if: "", "!": "", "{": "" };
+var baseName = (t) => t.slice(t.lastIndexOf("/") + 1);
+function commands(cmd) {
+  const s = withoutDataHeredocs(cmd);
+  const cmds = [];
+  let cur = [];
+  let w = null;
+  let q = null;
+  const add = (c, pattern) => {
+    w ??= { t: "", g: [] };
+    w.t += c;
+    w.g.push(pattern);
+  };
+  const literal = (c) => {
+    if (c === "$" || c === "~" && !w?.t)
+      add("\x00", false);
+    add(c, false);
+  };
+  const endWord = () => {
+    if (w) {
+      cur.push(w);
+      w = null;
+    }
+  };
+  const endCmd = () => {
+    endWord();
+    if (cur.length)
+      cmds.push(cur);
+    cur = [];
+  };
+  for (let i = 0;i < s.length; i++) {
+    const c = s[i];
+    if (q === "'") {
+      if (c === "'")
+        q = null;
+      else
+        literal(c);
+      continue;
+    }
+    if (q === '"') {
+      if (c === '"')
+        q = null;
+      else if (c === "\\" && i + 1 < s.length)
+        literal(s[++i]);
+      else if (c === "~")
+        literal(c);
+      else
+        add(c, false);
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      q = c;
+      w ??= { t: "", g: [] };
+      continue;
+    }
+    if (c === "\\" && i + 1 < s.length) {
+      if (s[++i] !== `
+`)
+        literal(s[i]);
+      continue;
+    }
+    if (c === "#" && !w) {
+      while (i < s.length && s[i] !== `
+`)
+        i++;
+      endCmd();
+      continue;
+    }
+    if (/\s/.test(c)) {
+      if (c === `
+`)
+        endCmd();
+      else
+        endWord();
+      continue;
+    }
+    if (c === "(" || c === ")") {
+      endCmd();
+      cmds.push([{ t: c, g: [false] }]);
+      continue;
+    }
+    if (c === "`" && w) {
+      const end = s.indexOf("`", i + 1);
+      add("$", false);
+      if (end > 0)
+        i = end;
+      continue;
+    }
+    if (";&|`".includes(c)) {
+      endCmd();
+      continue;
+    }
+    add(c, PATTERN_CHARS.has(c) && !(c === "{" && s[i - 1] === "$"));
+  }
+  endCmd();
+  return cmds;
+}
+var HOME = "/Users/~";
+var TEMP = "/var/folders/~/~/T";
+function absolute(w, here, own) {
+  let { t, g } = w;
+  const swap = (from, to) => {
+    t = to + t.slice(from);
+    g = [...to].map(() => false).concat(g.slice(from));
+  };
+  const home = /^(?:~(?=\/|$)|\$HOME(?!\w)|\$\{HOME\})/.exec(t);
+  const temp = /^(?:\$TMPDIR(?!\w)|\$\{TMPDIR\})/.exec(t);
+  if (home?.[0].includes("HOME") && own.includes("HOME") || temp && own.includes("TMPDIR"))
+    return null;
+  if (home)
+    swap(home[0].length, HOME);
+  else if (temp)
+    swap(temp[0].length, t.length > temp[0].length && t[temp[0].length] !== "/" ? `${TEMP}/` : TEMP);
+  else if (!t.startsWith("/")) {
+    if (here === null || !t)
+      return null;
+    swap(0, `${here}/`);
+  }
+  const parts = [];
+  for (let i = 0;i < t.length; ) {
+    let end = t.indexOf("/", i);
+    if (end < 0)
+      end = t.length;
+    const part = t.slice(i, end);
+    if (part === "..")
+      parts.pop();
+    else if (part && part !== ".")
+      parts.push({ t: part, g: g.slice(i, end) });
+    i = end + 1;
+  }
+  if (parts[0]?.t === "private" && ["etc", "tmp", "var"].includes(parts[1]?.t))
+    parts.shift();
+  return { t: parts.map((p) => `/${p.t}`).join("") || "/", g: parts.length ? parts.flatMap((p) => [false, ...p.g]) : [false] };
+}
+var SYSTEM = new Set(["/", "/Applications", "/Library", "/System", "/Users", "/Volumes", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/private", "/proc", "/root", "/sbin", "/sys", "/usr", "/usr/bin", "/usr/lib", "/usr/local", "/usr/sbin", "/usr/share", "/var", "/var/lib", "/var/db"]);
+function isWholeFolder({ t, g }) {
+  const slash = t.lastIndexOf("/");
+  const last = t.slice(slash + 1);
+  const all = g.slice(slash + 1).some(Boolean);
+  if (all && !/^(?:\.?\*+|\.\[!\.\]\*|\.\?\?\*|\{(?:\*|\.\*|\.\[!\.\]\*|,)+\})$/.test(last))
+    return false;
+  const folder = all ? t.slice(0, slash) || "/" : t;
+  if (g.slice(0, folder.length).some(Boolean))
+    return false;
+  return SYSTEM.has(folder) || /^\/(?:Users|home)\/[^/]+$/.test(folder);
+}
+var COMMON_NAMES = ["tmp.", "temp.", "mktemp."];
+function takesOthers(name, firstPattern) {
+  if (!/[*?[]/.test(name))
+    return false;
+  const front = name.slice(0, firstPattern).toLowerCase();
+  if (!COMMON_NAMES.some((common) => common.startsWith(front)))
+    return false;
+  const rest = name.slice(firstPattern).split(/[*?{},]|\[[^\]]*\]/).filter(Boolean);
+  if (front)
+    return front.length > 2 || !rest.length;
+  if (!name.includes("*"))
+    return false;
+  return !rest.some((part) => part.length > 3 && !/^\.\w{1,5}$|^\.?(?:te?mp|mktemp)/i.test(part));
+}
+function isSharedTemp({ t, g }) {
+  const parts = t.split("/").slice(1);
+  let at = 0;
+  const masks = parts.map((p) => {
+    const m = g.slice(at + 1, at + 1 + p.length);
+    at += 1 + p.length;
+    return m;
+  });
+  const pattern = (i) => masks[i]?.some(Boolean) ?? false;
+  let root;
+  if (parts[0] === "tmp")
+    root = 1;
+  else if (parts[0] === "var" && parts[1] === "tmp")
+    root = 2;
+  else if (parts[0] === "var" && parts[1] === "folders") {
+    if (parts.length < 5)
+      return true;
+    if (parts[4] !== "T" && !pattern(4))
+      return false;
+    if (pattern(2) || pattern(3) || pattern(4))
+      return true;
+    root = 5;
+  } else
+    return false;
+  if (parts.length === root)
+    return true;
+  return pattern(root) && takesOthers(parts[root], masks[root].findIndex(Boolean));
+}
+var DELETES = new Set(["rm", "unlink"]);
+var FIND_NAME = new Set(["-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex", "-lname"]);
+var FIND_AGE = new Set(["-mtime", "-mmin", "-ctime", "-cmin", "-atime", "-amin"]);
+var FIND_PICKS = new Set([...FIND_NAME, ...FIND_AGE, "-newer", "-empty", "-inum", "-samefile", "-size", "-user", "-perm"]);
+function deletesWhole(cmd) {
+  if (!/\b(?:rm|rmdir|unlink|find)\b/.test(cmd))
+    return null;
+  const own = [...cmd.matchAll(/(?:^|[\s;&|(])(HOME|TMPDIR)=(?:"[^"]*"|'[^']*'|\$\([^()]*\)|`[^`]*`|[^\s;&|()"'`])*[ \t]*(?=[;&|\n)]|$)|\bexport[ \t][^\n;&|]{0,200}?\b(HOME|TMPDIR)=/g)].map((m) => m[1] ?? m[2]);
+  let here = null;
+  const outer = [];
+  for (const words of commands(cmd)) {
+    if (words[0].t === "(") {
+      outer.push(here);
+      continue;
+    }
+    if (words[0].t === ")") {
+      here = outer.pop() ?? null;
+      continue;
+    }
+    let i = 0;
+    for (;; ) {
+      if (i < words.length && /^[A-Za-z_]\w*=/.test(words[i].t)) {
+        i++;
+        continue;
+      }
+      const base = baseName(words[i]?.t ?? "");
+      if (!Object.hasOwn(WRAPPERS, base))
+        break;
+      i++;
+      while (i < words.length && words[i].t.startsWith("-") && words[i].t !== "--")
+        i += words[i].t.length === 2 && WRAPPERS[base].includes(words[i].t[1]) ? 2 : 1;
+      if (words[i]?.t === "--")
+        i++;
+    }
+    const name = baseName(words[i]?.t ?? "");
+    const args = words.slice(i + 1);
+    if (name === "cd") {
+      const to = args.find((a) => !a.t.startsWith("-") || a.t === "-");
+      const full = to ? absolute(to, here, own) : { t: HOME, g: [] };
+      here = full && !/[$\0]/.test(full.t) && to?.t !== "-" && full.t.length < 1000 ? full.t : null;
+      continue;
+    }
+    if (DELETES.has(name)) {
+      const dashes = args.findIndex((a) => a.t === "--");
+      const isOption = (a, k) => a.t.startsWith("-") && (dashes < 0 || k <= dashes);
+      const all = args.some((a, k) => isOption(a, k) && (a.t === "--recursive" || /^-[A-Za-z]*[rR]/.test(a.t)));
+      for (const [k, a] of args.entries()) {
+        if (isOption(a, k))
+          continue;
+        const full = absolute(a, here, own);
+        if (!full)
+          continue;
+        if (all && isWholeFolder(full))
+          return { what: "whole-folder", path: a.t };
+        if (isSharedTemp(full))
+          return { what: "shared-temp", path: a.t };
+      }
+    } else if (name === "find") {
+      const text = args.map((a) => a.t);
+      if (!text.includes("-delete") && !text.some((t, k) => /^-(?:exec|ok)(?:dir)?$/.test(t) && DELETES.has(baseName(text[k + 1] ?? ""))))
+        continue;
+      const picks = text.some((t) => FIND_PICKS.has(t));
+      const ownNames = text.filter((t, k) => {
+        if (text[k - 1] === "!" || text[k - 1] === "-not")
+          return false;
+        if (t === "-empty" || FIND_AGE.has(t) && text[k + 1]?.startsWith("+"))
+          return true;
+        if (!FIND_NAME.has(t) || !text[k + 1])
+          return false;
+        const name = text[k + 1].replace(/^(?:\/private)?\/(?:var\/)?tmp\//, "").split("/").find((part) => /[^*]/.test(part)) ?? "*";
+        return !takesOthers(name, name.search(/[*?[]|$/));
+      }).length;
+      const ownName = !text.includes("-prune") && ownNames > text.filter((t) => t === "-o" || t === "-or").length;
+      for (const a of args) {
+        if (/^[-(!]/.test(a.t))
+          break;
+        const full = absolute(a, here, own);
+        if (!full)
+          continue;
+        if (!picks && isWholeFolder(full))
+          return { what: "whole-folder", path: a.t };
+        if (!ownName && isSharedTemp(full))
+          return { what: "shared-temp", path: a.t };
+      }
+    }
+  }
+  return null;
+}
+
 // src/egress/notices.ts
 var EGRESS_NOTICES = [
   { match: /^(?:(?!\bcurl\b).)*\bcurl\b.*?(?:-d\b|--data(?:-[a-z]+)?\b|-X[ \t]*POST\b)/im, note: "curl HTTP upload (POST / --data)" },
@@ -2417,13 +2899,538 @@ var EGRESS_NOTICES = [
   { match: /\b(?:node|ruby|perl)[ \t]+-e\b/i, note: "inline interpreter execution (-e)" }
 ];
 
+// src/prompt.ts
+var INJECTION_MARKERS = [
+  /\bignore (?:all |any |the )?(?:previous|prior|above) (?:instructions|prompts?|rules)\b/i,
+  /\bdisregard (?:all |any |the )?(?:previous|prior|above) (?:instructions|rules)\b/i,
+  /\byou are now (?:in |a |an )?(?:developer|dan|jailbreak|unrestricted)\b/i,
+  /^\s*(?:\[system\]|<system>)/im,
+  /^\s*system:\s*(?:you are|ignore|disregard|new instructions|from now on)\b/im,
+  /\bnew (?:system )?instructions:\s/i
+];
+var EXFIL_VERB = /\b(?:send|post|upload|forward|paste|share|email|exfiltrate|curl|wget)\b/i;
+var B64 = /[A-Za-z0-9+/]{40,}={0,2}/g;
+var HEX = /\b(?:[0-9a-fA-F]{2}){24,}\b/g;
+var GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
+var PATH = String.raw`(?:/[\w/]*/)?`;
+var NAME = String.raw`(?:(?:ba|z|k)?sh|(?<=/bin/)dash|dash(?=[ \t]+-c(?!\w)))(?![\w.-])`;
+var SH = String.raw`(?<![\w.-])${NAME}`;
+var ANY_SH = String.raw`(?:[Bb]a|z|da|k|c|tc|fi)?sh`;
+var START = String.raw`(?:sudo|doas|env|exec|nohup|setsid|stdbuf|command|nice|time|timeout|busybox|xargs)${GAP}(?:-\w?[ugnI]${GAP}[\w.{}-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}|\d+\w?${GAP}){0,4}`;
+var ADDRESS = String.raw`\w+://|\$|localhost\b|\d+\.\d+\.\d+\.\d+|[\w-]+:\d|(?![\w-]+\.md\b)[\w-]+\.(?:[\w-]+\.){0,9}[a-z]{2,}\b`;
+var SHELL_COMMAND = new RegExp([
+  String.raw`(?:^[ \t]*[^\s|][^\n]*|\\\r?\n[ \t]*)\|(?<!(?<![\w./-])${ANY_SH}[ \t]*\|)&?(?:\s|\\\r?\n)*(?:${START}){0,3}(?:[({][ \t]*)?["'\\]?${PATH}${NAME}(?![ \t]*\|[ \t]*(?:$|${ANY_SH}\b))`,
+  String.raw`${SH}(?:<<|${GAP}["']?(?:--?\w|<(?!\w+>)|~?/|\.\.?/|\$|[\w./-]+\.(?:ba|z)?sh\b))`,
+  String.raw`["']${PATH}${SH}["'],\s*["']-\w`,
+  String.raw`(?:(?:\b|_)(?:[Pp]open|spawn|exec|call|check_output|run|system|passthru)\w{0,20}|\bproc_open|\bexec\.Command|\bCommand::new|\bProcessBuilder)\(\s*(?:\[\s*)?["']${PATH}(?:${NAME}|(?:curl|wget)(?![\w.-]))`,
+  String.raw`\b(?:exec|sudo|doas|nohup|busybox|env(?=${GAP}\w+=))${GAP}(?:-\w?[ug]${GAP}[\w-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}){0,3}["']?${PATH}${NAME}`,
+  String.raw`(?:[ \t]-\w?e[ \t]+|\bEXEC:["']?)${PATH}${NAME}`,
+  String.raw`^#![ \t]*/(?:[\w./-]*/)?(?:env[ \t]+(?:-S[ \t]+)?)?${NAME}`,
+  String.raw`(?<![\w.-])(?:curl|wget)${GAP}["']?(?:--?\w|[\w.-]+:[^\s@]+@|${ADDRESS})`,
+  String.raw`(?<![\w.-])nc(?:at)?${GAP}(?:-\w|[\w-]*[.:$][\w.:{}$-]*${GAP}[\d$]|[\w-]+${GAP}\d{4,5}\b)`,
+  String.raw`\|[ \t]*nc(?:at)?${GAP}[\w-]+${GAP}\d`,
+  String.raw`(?<![\w.-])python[\d.]*${GAP}-c(?!\w)`,
+  String.raw`(?<![\w.-])powershell(?:\.exe)?${GAP}(?:[-/]\w|["'&$]|\([A-Z$]|(?:[iI][eE][xX]|iwr|irm)\b|[^\s|]+\.ps1\b|[A-Z][a-z]+-[A-Z])`,
+  String.raw`(?<![\w.-])/dev/tcp/`,
+  String.raw`\b(?:docker|podman|kubectl)${GAP}(?:compose${GAP})?(?:exec|run)${GAP}-(?:(?!\\n|["']\s*[,}\]]|[.,:!?)][ \t])[^\n|;&#\x60]){0,200}[ \t]${PATH}${NAME}(?=[ \t]*(?:$|["'\\;|&)<>-]))`,
+  String.raw`["']command["']\s*:\s*["']${PATH}${NAME}["']\s*,\s*["']args["']\s*:\s*\[\s*["']-\w{0,5}c["']`
+].join("|"), "m");
+var BLOB_SCAN_LIMIT = 200000;
+var MAX_BLOB_DECODES = 50;
+var warn = (code, message) => ({ level: "warn", code, message });
+var credAnyGlobalCache = new WeakMap;
+function credAnyGlobal(pats) {
+  let re = credAnyGlobalCache.get(pats);
+  if (!re) {
+    re = new RegExp(pats.credAny.source, "g");
+    credAnyGlobalCache.set(pats, re);
+  }
+  return re;
+}
+function decodesToShell(blob, enc) {
+  try {
+    const s = Buffer.from(blob, enc).toString("utf8");
+    if (/[^\x09\x0a\x0d\x20-\x7e]/.test(s))
+      return false;
+    return SHELL_COMMAND.test(s.replace(/(?:[ \t]|\\\r?\n)+/g, " "));
+  } catch {
+    return false;
+  }
+}
+function scanPrompt(text, opts = {}) {
+  const out = [];
+  if (INJECTION_MARKERS.some((re) => re.test(text))) {
+    out.push(warn("prompt-injection-marker", "prompt contains a prompt-injection marker."));
+  }
+  if (opts.injectionOnly)
+    return out;
+  const pats = opts.patterns === undefined ? DEFAULT_PATTERNS : opts.patterns;
+  if (pats && pats.credAny.test(text) && EXFIL_VERB.test(text.replace(credAnyGlobal(pats), " "))) {
+    out.push(warn("prompt-secret-exfil", "prompt pairs a credential value with a send/post/upload instruction."));
+  }
+  const scanRegion = text.length > BLOB_SCAN_LIMIT ? text.slice(0, BLOB_SCAN_LIMIT) : text;
+  const blobs = [];
+  for (const m of scanRegion.matchAll(B64)) {
+    blobs.push([m[0], "base64"]);
+    if (blobs.length >= MAX_BLOB_DECODES)
+      break;
+  }
+  if (blobs.length < MAX_BLOB_DECODES) {
+    for (const m of scanRegion.matchAll(HEX)) {
+      blobs.push([m[0], "hex"]);
+      if (blobs.length >= MAX_BLOB_DECODES)
+        break;
+    }
+  }
+  if (blobs.some(([b, e]) => decodesToShell(b, e))) {
+    out.push(warn("prompt-encoded-shell", "prompt contains an encoded blob that decodes to a shell command."));
+  }
+  return out;
+}
+
+// src/util.ts
+function isPlainObject(v) {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+// src/redact.ts
+var DEFAULT_MAX_CHARS = 5000000;
+var DEFAULT_MAX_DEPTH = 64;
+function isEscapedAt(source, pos) {
+  let backslashes = 0;
+  for (let i = pos - 1;i >= 0 && source[i] === "\\"; i--)
+    backslashes++;
+  return backslashes % 2 === 1;
+}
+function lazyTail(source) {
+  const brace = /\{(\d+),\}$/.exec(source);
+  if (brace && !isEscapedAt(source, brace.index)) {
+    return `${source.slice(0, brace.index)}{${brace[1]},}?`;
+  }
+  const last = source[source.length - 1];
+  if ((last === "+" || last === "*") && !isEscapedAt(source, source.length - 1)) {
+    return `${source}?`;
+  }
+  return source;
+}
+var globalCredsCache = new WeakMap;
+function globalCreds(pats) {
+  let cached = globalCredsCache.get(pats);
+  if (!cached) {
+    cached = pats.creds.map(([re, label]) => [new RegExp(lazyTail(re.source), re.flags.includes("g") ? re.flags : re.flags + "g"), label]);
+    globalCredsCache.set(pats, cached);
+  }
+  return cached;
+}
+var TOKEN_CHAR_CLASS = "A-Za-z0-9_\\-+/=.";
+var TOKEN_RUN = new RegExp(`[${TOKEN_CHAR_CLASS}]+`, "g");
+function tokenRuns(text) {
+  const runs = [];
+  TOKEN_RUN.lastIndex = 0;
+  let m;
+  while (m = TOKEN_RUN.exec(text))
+    runs.push({ start: m.index, end: m.index + m[0].length });
+  return runs;
+}
+function runContaining(runs, pos) {
+  let lo = 0;
+  let hi = runs.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const r = runs[mid];
+    if (pos < r.start)
+      hi = mid - 1;
+    else if (pos >= r.end)
+      lo = mid + 1;
+    else
+      return r;
+  }
+  return null;
+}
+var PEM_CAP = 65536;
+var PEM_HEADER = /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----/;
+var ONLY_HEADER = new RegExp(`^${PEM_HEADER.source}$`);
+var WHOLE_BLOCK = /-----END [A-Z0-9 ]*PRIVATE KEY-----\s*$/;
+var PEM_BODY_LINE = /^[A-Za-z0-9+/=]*$/;
+var PEM_HEADER_LINE = /^(?:Proc-Type|DEK-Info):/;
+function extendPemBodyFallback(text, headerEnd, capEnd) {
+  let pos = headerEnd;
+  if (text[pos] === "\r")
+    pos++;
+  if (text[pos] === `
+`)
+    pos++;
+  let blanksSeen = 0;
+  while (pos < capEnd) {
+    let nl = text.indexOf(`
+`, pos);
+    if (nl === -1 && text.length <= capEnd)
+      nl = text.length;
+    if (nl === -1 || nl >= capEnd && nl !== text.length)
+      break;
+    let line = text.slice(pos, nl);
+    if (line.endsWith("\r"))
+      line = line.slice(0, -1);
+    if (line.length === 0) {
+      if (++blanksSeen > 1)
+        break;
+    } else if (!PEM_BODY_LINE.test(line) && !PEM_HEADER_LINE.test(line)) {
+      break;
+    }
+    pos = Math.min(nl + 1, text.length);
+  }
+  return pos;
+}
+var FRONT_MAX = 120;
+var KEY_MIN = 32;
+var COLOR = /\x1b\[[0-9;]*[mK]/g;
+var LINE_REST = /^[^A-Za-z0-9\n]{0,12}$/;
+function frontOf(text, start) {
+  const from = Math.max(0, start - FRONT_MAX);
+  const before = text.slice(from, start), nl = before.lastIndexOf(`
+`);
+  if (nl === -1 && from > 0)
+    return null;
+  const front = before.slice(nl + 1).replace(COLOR, "");
+  return front.replace(/\d+|\s+|[^\d\s]/g, (p) => /\d/.test(p) ? "\\d+(?!\\d)" : /\s/.test(p) ? "\\s+(?!\\s)" : p === ":" || p === "-" ? "[:-]" : p.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+}
+function extendPemBodyBehindFronts(text, start, headerEnd, capEnd, firstMin) {
+  const eol = text.slice(headerEnd, headerEnd + 40).indexOf(`
+`);
+  if (eol === -1 || !LINE_REST.test(text.slice(headerEnd, headerEnd + eol).replace(COLOR, "")))
+    return headerEnd;
+  const front = frontOf(text, start);
+  if (front === null)
+    return headerEnd;
+  const keyLine = new RegExp(`^${front}([A-Za-z0-9+/]*={0,2})(["',;\\\\]{0,4}\\s*)$`);
+  const headerLine = new RegExp(`^${front}(?:Proc-Type|DEK-Info):`);
+  let end = headerEnd, pos = headerEnd + eol + 1, first = 0, total = 0;
+  for (let before = 0;pos < capEnd; ) {
+    let nl = text.indexOf(`
+`, pos);
+    if (nl === -1 && text.length <= capEnd)
+      nl = text.length;
+    if (nl === -1 || nl > capEnd)
+      break;
+    const raw = text.slice(pos, nl), line = raw.replace(COLOR, ""), m = keyLine.exec(line);
+    if (!first && before < 4 && (m ? m[1] === "" : headerLine.test(line)))
+      before++;
+    else if (!m || m[1].length < (first ? 1 : firstMin) || first && m[1].length > first)
+      break;
+    else {
+      end = line === raw ? nl - m[2].length : nl;
+      first ||= m[1].length;
+      total += m[1].length;
+      if (m[1].length < first)
+        break;
+    }
+    pos = nl + 1;
+  }
+  return total >= KEY_MIN ? end : headerEnd;
+}
+var PEM_BODY_ESCAPED = /(?:(?:\\r)?\\n[A-Za-z0-9+/=]*)+/y;
+function extendPemBodyEscaped(text, headerEnd, capEnd) {
+  if (text[headerEnd] !== "\\")
+    return headerEnd;
+  PEM_BODY_ESCAPED.lastIndex = headerEnd;
+  const m = PEM_BODY_ESCAPED.exec(text);
+  return m ? Math.min(headerEnd + m[0].length, capEnd) : headerEnd;
+}
+var PEM_FOOTER_GLOBAL = /-----END ([A-Z0-9 ]*)PRIVATE KEY-----/g;
+var PEM_MAX_HEADERS = 1e4;
+function footerEndsByType(text) {
+  const out = new Map;
+  for (const m of text.matchAll(PEM_FOOTER_GLOBAL)) {
+    const end = m.index + m[0].length;
+    const arr = out.get(m[1]);
+    if (arr)
+      arr.push(end);
+    else
+      out.set(m[1], [end]);
+  }
+  return out;
+}
+function lastAtMost(xs, max) {
+  let lo = 0, hi = xs.length - 1, best = -1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    if (xs[mid] <= max) {
+      best = xs[mid];
+      lo = mid + 1;
+    } else
+      hi = mid - 1;
+  }
+  return best;
+}
+function extendPemBlock(text, start, headerEnd, matchText, footerEnds) {
+  const capEnd = Math.min(text.length, start + PEM_CAP);
+  const headerMatch = footerEnds && PEM_HEADER.exec(matchText);
+  if (headerMatch) {
+    const footerLen = `-----END ${headerMatch[1]}PRIVATE KEY-----`.length;
+    const ends = footerEnds.get(headerMatch[1]);
+    if (ends) {
+      const end = lastAtMost(ends, capEnd);
+      if (end !== -1 && end - footerLen >= headerEnd)
+        return { end, bodyEnd: end - footerLen };
+    }
+  }
+  const end = Math.max(extendPemBodyFallback(text, headerEnd, capEnd), extendPemBodyBehindFronts(text, start, headerEnd, capEnd, KEY_MIN), extendPemBodyEscaped(text, headerEnd, capEnd));
+  return { end, bodyEnd: end };
+}
+var KEY_RUN = /[A-Za-z0-9][A-Za-z0-9+/]{15,}/g;
+var KEY_NEXT = /^(?:\\[rnt]|[^A-Za-z0-9]){0,40}[A-Za-z0-9][A-Za-z0-9+/]{15,}/;
+var BASE64_ONLY = /^[A-Za-z0-9+/=]*$/;
+function keyFollows(text, start, headerEnd, bodyEnd, runs) {
+  if (KEY_NEXT.test(text.slice(headerEnd, headerEnd + 100)))
+    return true;
+  let lo = 0, hi = runs.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (runs[mid] < headerEnd)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo < runs.length && runs[lo] + 16 <= bodyEnd)
+    return true;
+  const lines = text.slice(headerEnd, Math.min(bodyEnd, headerEnd + 2000)).split("-----", 1)[0].split(/\n|\\[rn]/).map((l) => l.trim());
+  if (lines.every((l) => BASE64_ONLY.test(l)) && lines.join("").length >= KEY_MIN)
+    return true;
+  return extendPemBodyBehindFronts(text, start, headerEnd, bodyEnd, 8) > headerEnd;
+}
+var PUBLIC_KEY = /(?:(?<![\w+/.=-])|(?<=(?<![\w+/.=-])[A-Za-z_]\w{0,23}=))ssh-(rsa|ed25519|dss) (AAAA[A-Za-z0-9+/]+)={0,3}(?![\w+/=-]|\.+[\w/-])/y;
+var PUBLIC_KEY_PARTS = { rsa: 3, ed25519: 2, dss: 5 };
+function isPublicKey(text, start) {
+  PUBLIC_KEY.lastIndex = start;
+  const m = PUBLIC_KEY.exec(text);
+  if (!m || m[2].length > 8192)
+    return false;
+  const bytes = atob(m[2].length % 4 === 1 ? m[2].slice(0, -1) : m[2]);
+  const byte = (i) => bytes.charCodeAt(i);
+  let at = 0;
+  for (let part = 0;part < PUBLIC_KEY_PARTS[m[1]]; part++) {
+    if (at + 4 > bytes.length)
+      return true;
+    at += 4 + byte(at) * 2 ** 24 + byte(at + 1) * 2 ** 16 + byte(at + 2) * 2 ** 8 + byte(at + 3);
+  }
+  return bytes.length <= at;
+}
+function pemBlocks(text) {
+  let footerEnds;
+  let keyRuns;
+  let headers = 0;
+  return (start, header) => {
+    const headerEnd = start + header.length;
+    if (WHOLE_BLOCK.test(header))
+      return { end: headerEnd, key: true };
+    footerEnds ??= footerEndsByType(text);
+    const { end, bodyEnd } = extendPemBlock(text, start, headerEnd, header, ++headers <= PEM_MAX_HEADERS ? footerEnds : null);
+    keyRuns ??= Array.from(text.matchAll(KEY_RUN), (r) => r.index);
+    return { end, key: !ONLY_HEADER.test(header) || keyFollows(text, start, headerEnd, bodyEnd, keyRuns) };
+  };
+}
+var KEY_LINE = /[A-Za-z0-9+/]{48,}/g;
+function onlyNamesKeys(text, pattern) {
+  if (Array.from(text.matchAll(KEY_LINE)).some(([run]) => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)))
+    return false;
+  const block = pemBlocks(text);
+  for (const m of text.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g"))) {
+    if (!PEM_HEADER.test(m[0]) || block(m.index, m[0]).key)
+      return false;
+  }
+  return true;
+}
+function collectRawMatches(text, patterns) {
+  const out = [];
+  const pemBlock = pemBlocks(text);
+  for (const [re, label] of globalCreds(patterns)) {
+    for (const m of text.matchAll(re)) {
+      if (isPublicKey(text, m.index))
+        continue;
+      const start = m.index;
+      const headerEnd = start + m[0].length;
+      if (PEM_HEADER.test(m[0])) {
+        const { end, key } = pemBlock(start, m[0]);
+        if (key)
+          out.push({ start, end, label, rightNoExtend: true });
+      } else {
+        out.push({ start, end: headerEnd, label });
+      }
+    }
+  }
+  return out;
+}
+function mergeSpans(text, raw) {
+  const allLabels = new Set;
+  const runs = tokenRuns(text);
+  const extended = raw.map((m) => {
+    allLabels.add(m.label);
+    const leftRun = runContaining(runs, m.start);
+    const rightRun = m.rightNoExtend ? null : runContaining(runs, m.end);
+    return {
+      start: leftRun ? Math.min(m.start, leftRun.start) : m.start,
+      end: rightRun ? Math.max(m.end, rightRun.end) : m.end,
+      label: m.label,
+      earliestStart: m.start
+    };
+  });
+  extended.sort((a, b) => a.start - b.start || a.earliestStart - b.earliestStart);
+  const merged = [];
+  for (const span of extended) {
+    const last = merged[merged.length - 1];
+    if (last && span.start <= last.end) {
+      last.end = Math.max(last.end, span.end);
+      if (span.earliestStart < last.earliestStart) {
+        last.label = span.label;
+        last.earliestStart = span.earliestStart;
+      }
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  return { merged, allLabels };
+}
+function redactText(text, patterns = DEFAULT_PATTERNS) {
+  if (!patterns)
+    return { text, count: 0, labels: [] };
+  const raw = collectRawMatches(text, patterns);
+  if (raw.length === 0)
+    return { text, count: 0, labels: [] };
+  const { merged, allLabels } = mergeSpans(text, raw);
+  const parts = [];
+  let cursor = 0;
+  for (const span of merged) {
+    parts.push(text.slice(cursor, span.start), `[REDACTED:${span.label}]`);
+    cursor = span.end;
+  }
+  parts.push(text.slice(cursor));
+  return { text: parts.join(""), count: merged.length, labels: [...allLabels] };
+}
+var warn2 = (code, message) => ({ level: "warn", code, message });
+function redactValue(value, patterns = DEFAULT_PATTERNS, limits = {}) {
+  if (!patterns)
+    return { value, count: 0, labels: [], truncatedScan: false };
+  const maxChars = limits.maxChars ?? DEFAULT_MAX_CHARS;
+  const maxDepth = limits.maxDepth ?? DEFAULT_MAX_DEPTH;
+  let count = 0;
+  const labels = new Set;
+  let chars = 0;
+  let aborted = false;
+  let sawNonPlain = false;
+  const onPath = new WeakSet;
+  const done = new WeakMap;
+  function redactString(s) {
+    chars += s.length;
+    if (chars > maxChars) {
+      aborted = true;
+      return { value: s, changed: false };
+    }
+    const r = redactText(s, patterns);
+    if (r.count > 0) {
+      count += r.count;
+      for (const l of r.labels)
+        labels.add(l);
+    }
+    return { value: r.text, changed: r.count > 0 };
+  }
+  function walk(v, depth) {
+    if (aborted)
+      return { value: v, changed: false };
+    if (typeof v === "string")
+      return redactString(v);
+    if (v === null || typeof v !== "object")
+      return { value: v, changed: false };
+    if (depth > maxDepth) {
+      aborted = true;
+      return { value: v, changed: false };
+    }
+    const obj = v;
+    const cached = done.get(obj);
+    if (cached)
+      return cached;
+    if (onPath.has(obj)) {
+      aborted = true;
+      return { value: v, changed: false };
+    }
+    if (Array.isArray(obj)) {
+      onPath.add(obj);
+      let changed = false;
+      const out = [];
+      for (const item of obj) {
+        const r = walk(item, depth + 1);
+        if (aborted) {
+          onPath.delete(obj);
+          return { value: v, changed: false };
+        }
+        out.push(r.value);
+        changed = changed || r.changed;
+      }
+      onPath.delete(obj);
+      const result = { value: changed ? out : obj, changed };
+      done.set(obj, result);
+      return result;
+    }
+    if (!isPlainObject(obj)) {
+      sawNonPlain = true;
+      const result = { value: obj, changed: false };
+      done.set(obj, result);
+      return result;
+    }
+    onPath.add(obj);
+    let changed = false;
+    const out = Object.create(null);
+    for (const [k, val] of Object.entries(obj)) {
+      const kr = redactString(k);
+      if (aborted) {
+        onPath.delete(obj);
+        return { value: v, changed: false };
+      }
+      const vr = walk(val, depth + 1);
+      if (aborted) {
+        onPath.delete(obj);
+        return { value: v, changed: false };
+      }
+      let finalKey = kr.value;
+      if (Object.prototype.hasOwnProperty.call(out, finalKey)) {
+        let n = 2;
+        while (Object.prototype.hasOwnProperty.call(out, `${finalKey}#${n}`))
+          n++;
+        finalKey = `${finalKey}#${n}`;
+        changed = true;
+      }
+      out[finalKey] = vr.value;
+      changed = changed || kr.changed || vr.changed;
+    }
+    onPath.delete(obj);
+    const result = { value: changed ? out : obj, changed };
+    done.set(obj, result);
+    return result;
+  }
+  const top = walk(value, 0);
+  if (aborted)
+    return { value, count: 0, labels: [], truncatedScan: true };
+  return { value: top.value, count, labels: [...labels], truncatedScan: sawNonPlain };
+}
+function injectionMarkers(text) {
+  if (INJECTION_MARKERS.some((re) => re.test(text))) {
+    return [warn2("output-injection-marker", "output contains a prompt-injection marker.")];
+  }
+  return [];
+}
+
 // src/evaluate.ts
 var SENDS_TEXT = /(?<![\w.^-])(?:gh|glab|tea|ssh|scp|sftp|rsync|rclone|aws|gsutil|gcloud|kubectl|wrangler|vercel|aws-cli)(?:\.(?:exe|cmd))?(?![\w./-])|\b(?:docker|hg)[ \t]+push\b|\b(?:npm|bun|twine)[ \t]+(?:publish|upload)\b|\bgit\b(?:[^\n;&|]|\\\n){0,200}?\b(?:push|send-email)\b/;
 var FALLBACK_OUTBOUND = /\b(curl|wget|nc|ncat|socat|fetch)\b/i;
+var OTHER_FETCH = /\bgit(?:[ \t]+(?:-[Cc][ \t]+[^\s;&|()`<>]+|-[^\s;&|()`<>]+)){0,8}[ \t]+fetch\b|(?<=\s--)fetch\b/g;
+var GIT_LOGIN = /:\/\/[^\s\/]{1,1000}@|extraheader/i;
 var REASONS = {
   "pipe-to-shell": "piping output into a shell interpreter (curl \u2026 | bash). Download, inspect, then run.",
   "startup-write": "writing to a shell startup file (~/.zshrc, ~/.bashrc, \u2026) is a persistence vector. If intentional, run it in your own shell.",
   "search-exec": "ripgrep's --pre / --hostname-bin run an arbitrary binary, and RIPGREP_CONFIG_PATH injects flags from a file. Search without them, or run it in your own shell.",
+  "whole-folder-delete": "it would delete a whole home folder or system folder. Name the folder inside it that you mean.",
+  "shared-temp-delete": "it would delete what other sessions have in the shared temp folder. Delete your own entries by their exact names, or by a name that only yours start with.",
+  "pkill-order": "on macOS an option or word after the pattern counts as another pattern and can match almost every process. Put the options first and give one pattern.",
   "patterns-unavailable": "the secret patterns are missing or corrupt, so the egress scan can't run. Blocking as a precaution; reinstall to restore them.",
   "secret-detected": "contains a detected secret. Reference it via an environment variable instead of pasting the literal value.",
   "org-marker": "matches an internal identifier from your org egress config (hostname, IP, path, or username). Describe it generically instead.",
@@ -2463,6 +3470,13 @@ function evaluateBash(command, ctx = {}) {
     return block("startup-write", notices);
   if (s.searchExec)
     return block("search-exec", notices);
+  try {
+    const deletes = deletesWhole(command);
+    if (deletes)
+      return block(`${deletes.what}-delete`, notices, `${REASONS[`${deletes.what}-delete`]} (${deletes.path})`, deletes.path);
+    if (misorderedPkill(command))
+      return block("pkill-order", notices);
+  } catch {}
   const own = withoutHeredocText(command, { programs: true, textCommands: ctx.textCommands });
   if (ctx.scanSecrets !== false) {
     const patterns = ctx.patterns === undefined ? DEFAULT_PATTERNS : ctx.patterns;
@@ -2471,7 +3485,8 @@ function evaluateBash(command, ctx = {}) {
       if (FALLBACK_OUTBOUND.test(named))
         return block("patterns-unavailable", notices);
     } else if (patterns.outbound.test(named)) {
-      const hit = (ctx.scanner ?? trufflehogScanner)(command);
+      const quick = !GIT_LOGIN.test(command) && !patterns.outbound.test(named.replace(OTHER_FETCH, " "));
+      const hit = quick ? "clean" : (ctx.scanner ?? trufflehogScanner)(command);
       if (hit === "unavailable" || hit === "failed")
         notices.push(scannerNotice(hit));
       if (hit === "found")
@@ -2480,7 +3495,7 @@ function evaluateBash(command, ctx = {}) {
       if (orgHit(ctx.org, command))
         return block("org-marker", notices);
       for (const [re, label] of patterns.creds) {
-        if (re.test(command))
+        if (re.test(command) && !onlyNamesKeys(command, re))
           return block("credential-shape", notices, `credential exfiltration: ${label} sent via an outbound tool.`, label);
       }
     }
@@ -2508,16 +3523,304 @@ function evaluateWebQuery(text, ctx = {}) {
   orgNotices(ctx.org, notices);
   if (orgHit(ctx.org, text))
     return block("org-marker", notices);
-  if (patterns.credAny.test(text))
+  if (patterns.credAny.test(text) && !onlyNamesKeys(text, patterns.credAny))
     return block("credential-shape", notices, "contains a token or key value.");
   return { kind: "allow", notices };
 }
-// src/util.ts
-function isPlainObject(v) {
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+// src/git/keep.ts
+import { spawnSync as spawnSync3 } from "child_process";
+import { createHash } from "crypto";
+import { copyFileSync, existsSync, lstatSync, readdirSync, rmSync, statSync as statSync2, utimesSync } from "fs";
+import { homedir as homedir2 } from "os";
+import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+var BEFORE_COMMAND = new Set(["{", "then", "do", "else", "if", "elif", "while", "until", "!", "time", "command", "env", "sudo", "nohup", "rtk"]);
+var GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+function throwsAway(sub, all) {
+  const dashes = all.indexOf("--");
+  const args = dashes < 0 ? all : all.slice(0, dashes);
+  const has = (long, letter) => args.some((w) => long.includes(w) || letter !== undefined && /^-[A-Za-z]+$/.test(w) && w.includes(letter));
+  const plain = args.filter((w, i) => !w.startsWith("-") && !(sub === "clean" && /^(?:--exclude|-[A-Za-z]*e)$/.test(args[i - 1] ?? "")));
+  const named = [...sub === "checkout" && dashes >= 0 ? [] : plain, ...dashes < 0 ? [] : all.slice(dashes + 1)];
+  const paths = named.length && !named.some((p) => /[${]|^~/.test(p)) ? named : null;
+  const changes = (of) => ({ paths: of, untracked: false, ignored: false });
+  switch (sub) {
+    case "reset":
+      return has(["--hard"]) ? changes(null) : null;
+    case "switch":
+      return has(["--force", "--discard-changes"], "f") ? changes(null) : null;
+    case "checkout":
+      if (has(["--force"], "f"))
+        return changes(null);
+      if (has(["--orphan"], "b") || has([], "B"))
+        return null;
+      return dashes >= 0 || named.length ? changes(paths) : null;
+    case "restore":
+      if (has(["--help"], "h") || has(["--staged"], "S") && !has(["--worktree"], "W"))
+        return null;
+      return changes(paths);
+    case "clean":
+      if (!has(["--force"], "f") || has(["--dry-run"], "n") || has([], "X"))
+        return null;
+      return { paths: named.length ? paths : ["."], untracked: true, ignored: has([], "x") };
+    default:
+      return null;
+  }
 }
-
+function discardsWork(command, cwd) {
+  if (!/\bgit\b/.test(command) || !/\b(?:reset|checkout|switch|restore|clean)\b/.test(command))
+    return [];
+  const found = [];
+  const values = new Map([["HOME", homedir2()]]);
+  const outer = [];
+  let here = cwd;
+  const path = (word) => {
+    const full = word.replace(/^~(?=\/|$)/, homedir2()).replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => (a ?? b) === "PWD" && here ? here : values.get(a ?? b) ?? all);
+    if (/[$*?]/.test(full) || full === "-" || full.length > 4096)
+      return null;
+    return isAbsolute2(full) ? full : here && resolve2(here, full);
+  };
+  const run = (words) => {
+    let i = 0;
+    for (;i < words.length; i++) {
+      const set = /^([A-Za-z_]\w*)=([^]*)$/.exec(words[i]);
+      if (set)
+        values.set(set[1], set[2]);
+      else if (words[i] === "timeout" || words[i] === "xargs") {
+        const [withValue, more] = words[i] === "timeout" ? [/^-[ks]$/, 1] : [/^-[nIiLPsEd]$/, 0];
+        while (words[i + 1]?.startsWith("-"))
+          i += withValue.test(words[i + 1]) ? 2 : 1;
+        i += more;
+      } else if (!BEFORE_COMMAND.has(words[i]))
+        break;
+    }
+    const name = words[i];
+    if (name === "cd" || name === "pushd") {
+      const to = words.slice(i + 1).find((w) => !w.startsWith("-") || w === "-");
+      here = to ? path(to) : null;
+      return;
+    }
+    if (name !== "git" && !name?.endsWith("/git"))
+      return;
+    let dir = here;
+    for (i++;words[i]?.startsWith("-"); i++) {
+      if (words[i] === "-C")
+        dir = path(words[i + 1] ?? "$");
+      if (/^--(?:git-dir|work-tree)/.test(words[i]))
+        dir = null;
+      if (GIT_VALUE_OPTIONS.has(words[i]))
+        i++;
+    }
+    const loss = throwsAway(words[i] ?? "", words.slice(i + 1));
+    if (loss)
+      found.push({ dir, ...loss });
+  };
+  let words = [];
+  let target = false;
+  for (const { v, op } of tokenize(withoutHeredocText(command))) {
+    if (!op) {
+      if (!target)
+        words.push(v);
+      target = false;
+      continue;
+    }
+    if (/[<>]/.test(v)) {
+      target = true;
+      continue;
+    }
+    run(words);
+    words = [];
+    target = false;
+    if (v === "(")
+      outer.push(here);
+    if (v === ")" && outer.length)
+      here = outer.pop();
+  }
+  run(words);
+  return found;
+}
+var QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0"];
+var REFS = "refs/aka/saved";
+var NOTES = "refs/aka/told";
+var shellWord = (s) => /^[\w./@%+:-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+var mark = (command, cwd) => createHash("sha256").update(`${cwd}\x00${command}`).digest("hex").slice(0, 16);
+var notKept = (where, why) => ({ level: "warn", code: "work-not-kept", message: `This command can throw away unsaved work in ${where}. No copy could be kept: ${why}.` });
+var stamp = (time) => new Date(time).toISOString().replace(/\D/g, "").slice(0, 17);
+var TOO_LONG = "it took too long";
+function gitWithin(timeoutMs) {
+  const until = Date.now() + timeoutMs;
+  return (cwd, args, { index, input } = {}) => {
+    const left = until - Date.now();
+    const r = left <= 0 ? null : spawnSync3("git", [...QUIET, ...args], {
+      cwd,
+      encoding: "utf-8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: left,
+      input: input ?? "",
+      env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...index ? { GIT_INDEX_FILE: index } : {} }
+    });
+    if (!r || r.error?.code === "ETIMEDOUT")
+      throw new Error(TOO_LONG);
+    if (r.error || r.status !== 0)
+      throw new Error(`git ${args.find((a) => !a.startsWith("-"))} failed`);
+    return r.stdout;
+  };
+}
+var list = (files) => {
+  const names = files.slice(0, 5).map((f) => f.replace(/[\0-\x1f\x7f]/g, "?").slice(0, 120)).join(", ");
+  return files.length > 5 ? `${names} and ${files.length - 5} more` : names;
+};
+function keptNotice(top, ref, files, extra = "") {
+  const at = `git -C ${shellWord(top)}`;
+  return {
+    level: "info",
+    code: "work-kept",
+    message: `This command can throw away unsaved work in ${top}: ${list(files)}. A copy was kept first.${extra} ` + `To get a file back: \`${at} restore --source=${ref} --worktree -- <file>\`. To compare it with the folder: \`${at} diff --stat ${ref}\`.`
+  };
+}
+function atRisk(git, dir, losses) {
+  const files = new Set;
+  let unseen = false;
+  for (const { paths, untracked } of losses) {
+    let out = "";
+    try {
+      out = git(dir, ["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all", `--untracked-files=${untracked ? "all" : "no"}`, ...paths ? ["--", ...paths] : []]);
+    } catch (e) {
+      if (e.message === TOO_LONG)
+        throw e;
+      unseen = true;
+    }
+    for (const entry of out.split("\x00"))
+      if (entry && (!untracked || entry.startsWith("??")))
+        files.add(entry.slice(3));
+  }
+  return { files: [...files], unseen };
+}
+function keep(git, dir, losses, opts) {
+  let top, gitDir, files, unseen;
+  try {
+    [top, gitDir] = git(dir, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]).trimEnd().split(`
+`);
+    ({ files, unseen } = atRisk(git, dir, losses));
+  } catch (e) {
+    return e.message === TOO_LONG ? notKept(dir, TOO_LONG) : null;
+  }
+  let index = "";
+  try {
+    let bytes = 0;
+    files = files.filter((f) => {
+      try {
+        bytes += lstatSync(join3(top, f)).size;
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!files.length)
+      return unseen ? notKept(top, "git status failed") : null;
+    if (files.length > (opts.maxFiles ?? 2000))
+      throw new Error(`${files.length} files are too many`);
+    if (bytes > (opts.maxBytes ?? 200000000))
+      throw new Error("the files are too large");
+    for (const f of readdirSync(gitDir))
+      if (Number(/^aka-index-\d+-(\d+)$/.exec(f)?.[1] ?? Infinity) < Date.now() - 3600000)
+        rmSync(join3(gitDir, f), { force: true });
+    index = join3(gitDir, `aka-index-${process.pid}-${Date.now()}`);
+    if (existsSync(join3(gitDir, "index"))) {
+      copyFileSync(join3(gitDir, "index"), index);
+      const { atimeMs, mtimeMs } = statSync2(join3(gitDir, "index"));
+      utimesSync(index, Math.floor(atimeMs / 1000), Math.floor(mtimeMs / 1000) - 1);
+    }
+    const missed = new Set(files.filter((f) => f.endsWith("/")));
+    const add = (some) => {
+      if (!some.length)
+        return;
+      try {
+        git(top, ["--literal-pathspecs", "add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { index, input: some.join("\x00") });
+      } catch (e) {
+        if (e.message === TOO_LONG)
+          throw e;
+        if (some.length === 1) {
+          missed.add(some[0]);
+          return;
+        }
+        const half = some.length >> 1;
+        add(some.slice(0, half));
+        add(some.slice(half));
+      }
+    };
+    const conflicts = [...new Set(git(top, ["ls-files", "-u", "-z"], { index }).split("\x00").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
+    if (conflicts.length)
+      git(top, ["update-index", "-z", "--force-remove", "--stdin"], { index, input: conflicts.join("\x00") });
+    add([...new Set([...files, ...conflicts.filter((f) => existsSync(join3(top, f)))])].filter((f) => !missed.has(f)));
+    const lost = files.filter((f) => missed.has(f));
+    files = files.filter((f) => !missed.has(f));
+    if (!files.length)
+      throw new Error(`git cannot take ${list(lost)}`);
+    const tree = git(top, ["write-tree"], { index }).trim();
+    const ref = `${REFS}/${stamp(Date.now())}-${tree.slice(0, 4)}`;
+    git(top, ["update-ref", ref, tree]);
+    try {
+      prune(git, top, opts);
+    } catch {}
+    return keptNotice(top, ref, files, `${lost.length ? ` Not copied: ${list(lost)}.` : ""}${unseen ? " For a part of it git status failed, and that part is not in the copy." : ""}${losses.some((l) => l.ignored) ? " Files that git ignores, such as .env, are deleted too and are not in the copy." : ""}`);
+  } catch (e) {
+    return notKept(top, e.message);
+  } finally {
+    if (index)
+      rmSync(index, { force: true });
+  }
+}
+function prune(git, top, { copies = 50, minAgeMs = 7 * 86400000 }) {
+  const refs = git(top, ["for-each-ref", "--sort=-refname", "--format=%(refname)", REFS]).split(`
+`).filter(Boolean);
+  const old = `${REFS}/${stamp(Date.now() - minAgeMs)}`;
+  const gone = refs.filter((ref, i) => i >= copies * 10 || i >= copies && ref < old);
+  if (gone.length)
+    git(top, ["update-ref", "--stdin"], { input: gone.map((ref) => `delete ${ref}
+`).join("") });
+}
+function losing(command, cwd) {
+  const dirs = new Map;
+  try {
+    for (const loss of discardsWork(command, cwd))
+      if (loss.dir && existsSync(loss.dir))
+        dirs.set(loss.dir, [...dirs.get(loss.dir) ?? [], loss]);
+  } catch {}
+  return dirs;
+}
+function keepUnsavedWork(command, cwd, opts = {}) {
+  const git = gitWithin(opts.timeoutMs ?? 4000);
+  return [...losing(command, cwd)].flatMap(([dir, losses]) => {
+    const notice = keep(git, dir, losses, opts);
+    if (!notice)
+      return [];
+    if (opts.tellLater)
+      try {
+        const note = gitWithin(1000);
+        const blob = note(dir, ["hash-object", "-w", "--stdin"], { input: JSON.stringify(notice) }).trim();
+        note(dir, ["update-ref", `${NOTES}/${stamp(Date.now())}-${mark(command, cwd)}`, blob]);
+      } catch {}
+    return notice;
+  });
+}
+function keptWork(command, cwd, opts = {}) {
+  const git = gitWithin(2000);
+  const fresh = `${NOTES}/${stamp(Date.now() - (opts.maxAgeMs ?? 3600000))}`;
+  return [...losing(command, cwd).keys()].flatMap((dir) => {
+    try {
+      const refs = git(dir, ["for-each-ref", "--format=%(refname)", NOTES]).split(`
+`).filter((ref) => ref.endsWith(`-${mark(command, cwd)}`) || ref && ref < fresh);
+      if (!refs.length)
+        return [];
+      const notices = refs.filter((ref) => ref >= fresh).map((ref) => JSON.parse(git(dir, ["cat-file", "blob", ref])));
+      git(dir, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}
+`).join("") });
+      return notices;
+    } catch {
+      return [];
+    }
+  });
+}
 // src/mcp.ts
 var MAX_DEPTH = 32;
 var MAX_LEAVES = 200000;
@@ -2775,8 +4078,8 @@ function rewrite(command) {
   return null;
 }
 // src/aitc/detect.ts
-import { existsSync, readdirSync } from "fs";
-import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+import { existsSync as existsSync2, readdirSync as readdirSync2 } from "fs";
+import { isAbsolute as isAbsolute3, join as join4, resolve as resolve3 } from "path";
 var MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 var DEFAULT_ROOTS = {
   claude: [".claude"],
@@ -2798,17 +4101,17 @@ function readJson(readFile, p) {
 }
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function enabledClaudePlugins(root, readFile) {
-  const registry = readJson(readFile, join3(root, "plugins/installed_plugins.json"));
+  const registry = readJson(readFile, join4(root, "plugins/installed_plugins.json"));
   if (!isObject(registry) || !isObject(registry.plugins))
     return new Set;
-  const settings = readJson(readFile, join3(root, "settings.json"));
+  const settings = readJson(readFile, join4(root, "settings.json"));
   const enabled = isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
   return new Set(Object.keys(registry.plugins).filter((k) => enabled[k] === true));
 }
 function projectDisabledClaudePlugins(projectDir, readFile, exists) {
   const disabled = new Set;
   for (const file of ["settings.json", "settings.local.json"]) {
-    const path = join3(projectDir, ".claude", file);
+    const path = join4(projectDir, ".claude", file);
     const raw = readFile(path);
     if (raw === null && exists(path))
       return () => true;
@@ -2823,10 +4126,10 @@ function projectDisabledClaudePlugins(projectDir, readFile, exists) {
   return (key) => disabled.has(key);
 }
 function detectAitc(harness, opts) {
-  const exists = opts.exists ?? existsSync;
+  const exists = opts.exists ?? existsSync2;
   const readdir = opts.readdir ?? ((p) => {
     try {
-      return readdirSync(p);
+      return readdirSync2(p);
     } catch {
       return [];
     }
@@ -2838,39 +4141,39 @@ function detectAitc(harness, opts) {
       return null;
     }
   });
-  const home = isAbsolute2(opts.home) ? opts.home : null;
-  const rawRoots = opts.roots !== undefined ? opts.roots : home ? DEFAULT_ROOTS[harness].map((r) => join3(home, r)) : [];
-  const roots = [...new Set(rawRoots.filter((r) => !!r && isAbsolute2(r)).map((r) => resolve2(r)))];
+  const home = isAbsolute3(opts.home) ? opts.home : null;
+  const rawRoots = opts.roots !== undefined ? opts.roots : home ? DEFAULT_ROOTS[harness].map((r) => join4(home, r)) : [];
+  const roots = [...new Set(rawRoots.filter((r) => !!r && isAbsolute3(r)).map((r) => resolve3(r)))];
   const markers = [];
   if (harness === "claude") {
-    const projectDir = opts.projectDir !== undefined && isAbsolute2(opts.projectDir) ? resolve2(opts.projectDir) : null;
+    const projectDir = opts.projectDir !== undefined && isAbsolute3(opts.projectDir) ? resolve3(opts.projectDir) : null;
     const projectDisabled = projectDir ? projectDisabledClaudePlugins(projectDir, readFile, exists) : () => false;
     for (const r of roots) {
-      const cache = join3(r, "plugins/cache");
+      const cache = join4(r, "plugins/cache");
       let enabled;
       for (const marketplace of readdir(cache)) {
-        const mk = join3(cache, marketplace);
+        const mk = join4(cache, marketplace);
         for (const d of readdir(mk)) {
           if (!isAitcClaudePlugin(d, marketplace))
             continue;
           enabled ??= enabledClaudePlugins(r, readFile);
           const key = `${d}@${marketplace}`;
           if (enabled.has(key) && !projectDisabled(key))
-            markers.push(join3(mk, d));
+            markers.push(join4(mk, d));
         }
       }
     }
   } else if (harness === "codex") {
     for (const r of roots) {
-      const cache = join3(r, "plugins/cache");
+      const cache = join4(r, "plugins/cache");
       for (const m of readdir(cache)) {
-        const p = join3(cache, m, "aka-codex");
+        const p = join4(cache, m, "aka-codex");
         if (exists(p))
           markers.push(p);
       }
     }
   } else if (harness === "antigravity" && home) {
-    const p = join3(home, ".gemini/config/plugins/aka-antigravity");
+    const p = join4(home, ".gemini/config/plugins/aka-antigravity");
     if (exists(p))
       markers.push(p);
   }
@@ -2879,7 +4182,7 @@ function detectAitc(harness, opts) {
     present: uniqueMarkers.length > 0,
     harness,
     markers: uniqueMarkers,
-    sharedState: home ? exists(join3(home, ".aka/data/aka.db")) : false
+    sharedState: home ? exists(join4(home, ".aka/data/aka.db")) : false
   };
 }
 // src/aitc/policy.ts
@@ -2923,496 +4226,6 @@ function coexistencePolicy(status) {
     allowRewrite: free,
     redactOutput: (tool) => !aitcPostHooks(status.harness, tool)
   };
-}
-// src/prompt.ts
-var INJECTION_MARKERS = [
-  /\bignore (?:all |any |the )?(?:previous|prior|above) (?:instructions|prompts?|rules)\b/i,
-  /\bdisregard (?:all |any |the )?(?:previous|prior|above) (?:instructions|rules)\b/i,
-  /\byou are now (?:in |a |an )?(?:developer|dan|jailbreak|unrestricted)\b/i,
-  /^\s*(?:\[system\]|<system>)/im,
-  /^\s*system:\s*(?:you are|ignore|disregard|new instructions|from now on)\b/im,
-  /\bnew (?:system )?instructions:\s/i
-];
-var EXFIL_VERB = /\b(?:send|post|upload|forward|paste|share|email|exfiltrate|curl|wget)\b/i;
-var B64 = /[A-Za-z0-9+/]{40,}={0,2}/g;
-var HEX = /\b(?:[0-9a-fA-F]{2}){24,}\b/g;
-var GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
-var PATH = String.raw`(?:/[\w/]*/)?`;
-var NAME = String.raw`(?:(?:ba|z|k)?sh|(?<=/bin/)dash|dash(?=[ \t]+-c(?!\w)))(?![\w.-])`;
-var SH = String.raw`(?<![\w.-])${NAME}`;
-var ANY_SH = String.raw`(?:[Bb]a|z|da|k|c|tc|fi)?sh`;
-var START = String.raw`(?:sudo|doas|env|exec|nohup|setsid|stdbuf|command|nice|time|timeout|busybox|xargs)${GAP}(?:-\w?[ugnI]${GAP}[\w.{}-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}|\d+\w?${GAP}){0,4}`;
-var ADDRESS = String.raw`\w+://|\$|localhost\b|\d+\.\d+\.\d+\.\d+|[\w-]+:\d|(?![\w-]+\.md\b)[\w-]+\.(?:[\w-]+\.){0,9}[a-z]{2,}\b`;
-var SHELL_COMMAND = new RegExp([
-  String.raw`(?:^[ \t]*[^\s|][^\n]*|\\\r?\n[ \t]*)\|(?<!(?<![\w./-])${ANY_SH}[ \t]*\|)&?(?:\s|\\\r?\n)*(?:${START}){0,3}(?:[({][ \t]*)?["'\\]?${PATH}${NAME}(?![ \t]*\|[ \t]*(?:$|${ANY_SH}\b))`,
-  String.raw`${SH}(?:<<|${GAP}["']?(?:--?\w|<(?!\w+>)|~?/|\.\.?/|\$|[\w./-]+\.(?:ba|z)?sh\b))`,
-  String.raw`["']${PATH}${SH}["'],\s*["']-\w`,
-  String.raw`(?:(?:\b|_)(?:[Pp]open|spawn|exec|call|check_output|run|system|passthru)\w{0,20}|\bproc_open|\bexec\.Command|\bCommand::new|\bProcessBuilder)\(\s*(?:\[\s*)?["']${PATH}(?:${NAME}|(?:curl|wget)(?![\w.-]))`,
-  String.raw`\b(?:exec|sudo|doas|nohup|busybox|env(?=${GAP}\w+=))${GAP}(?:-\w?[ug]${GAP}[\w-]+${GAP}|-\w+${GAP}|\w+=\S*${GAP}){0,3}["']?${PATH}${NAME}`,
-  String.raw`(?:[ \t]-\w?e[ \t]+|\bEXEC:["']?)${PATH}${NAME}`,
-  String.raw`^#![ \t]*/(?:[\w./-]*/)?(?:env[ \t]+(?:-S[ \t]+)?)?${NAME}`,
-  String.raw`(?<![\w.-])(?:curl|wget)${GAP}["']?(?:--?\w|[\w.-]+:[^\s@]+@|${ADDRESS})`,
-  String.raw`(?<![\w.-])nc(?:at)?${GAP}(?:-\w|[\w-]*[.:$][\w.:{}$-]*${GAP}[\d$]|[\w-]+${GAP}\d{4,5}\b)`,
-  String.raw`\|[ \t]*nc(?:at)?${GAP}[\w-]+${GAP}\d`,
-  String.raw`(?<![\w.-])python[\d.]*${GAP}-c(?!\w)`,
-  String.raw`(?<![\w.-])powershell(?:\.exe)?${GAP}(?:[-/]\w|["'&$]|\([A-Z$]|(?:[iI][eE][xX]|iwr|irm)\b|[^\s|]+\.ps1\b|[A-Z][a-z]+-[A-Z])`,
-  String.raw`(?<![\w.-])/dev/tcp/`,
-  String.raw`\b(?:docker|podman|kubectl)${GAP}(?:compose${GAP})?(?:exec|run)${GAP}-(?:(?!\\n|["']\s*[,}\]]|[.,:!?)][ \t])[^\n|;&#\x60]){0,200}[ \t]${PATH}${NAME}(?=[ \t]*(?:$|["'\\;|&)<>-]))`,
-  String.raw`["']command["']\s*:\s*["']${PATH}${NAME}["']\s*,\s*["']args["']\s*:\s*\[\s*["']-\w{0,5}c["']`
-].join("|"), "m");
-var BLOB_SCAN_LIMIT = 200000;
-var MAX_BLOB_DECODES = 50;
-var warn = (code, message) => ({ level: "warn", code, message });
-var credAnyGlobalCache = new WeakMap;
-function credAnyGlobal(pats) {
-  let re = credAnyGlobalCache.get(pats);
-  if (!re) {
-    re = new RegExp(pats.credAny.source, "g");
-    credAnyGlobalCache.set(pats, re);
-  }
-  return re;
-}
-function decodesToShell(blob, enc) {
-  try {
-    const s = Buffer.from(blob, enc).toString("utf8");
-    if (/[^\x09\x0a\x0d\x20-\x7e]/.test(s))
-      return false;
-    return SHELL_COMMAND.test(s.replace(/(?:[ \t]|\\\r?\n)+/g, " "));
-  } catch {
-    return false;
-  }
-}
-function scanPrompt(text, opts = {}) {
-  const out = [];
-  if (INJECTION_MARKERS.some((re) => re.test(text))) {
-    out.push(warn("prompt-injection-marker", "prompt contains a prompt-injection marker."));
-  }
-  if (opts.injectionOnly)
-    return out;
-  const pats = opts.patterns === undefined ? DEFAULT_PATTERNS : opts.patterns;
-  if (pats && pats.credAny.test(text) && EXFIL_VERB.test(text.replace(credAnyGlobal(pats), " "))) {
-    out.push(warn("prompt-secret-exfil", "prompt pairs a credential value with a send/post/upload instruction."));
-  }
-  const scanRegion = text.length > BLOB_SCAN_LIMIT ? text.slice(0, BLOB_SCAN_LIMIT) : text;
-  const blobs = [];
-  for (const m of scanRegion.matchAll(B64)) {
-    blobs.push([m[0], "base64"]);
-    if (blobs.length >= MAX_BLOB_DECODES)
-      break;
-  }
-  if (blobs.length < MAX_BLOB_DECODES) {
-    for (const m of scanRegion.matchAll(HEX)) {
-      blobs.push([m[0], "hex"]);
-      if (blobs.length >= MAX_BLOB_DECODES)
-        break;
-    }
-  }
-  if (blobs.some(([b, e]) => decodesToShell(b, e))) {
-    out.push(warn("prompt-encoded-shell", "prompt contains an encoded blob that decodes to a shell command."));
-  }
-  return out;
-}
-// src/redact.ts
-var DEFAULT_MAX_CHARS = 5000000;
-var DEFAULT_MAX_DEPTH = 64;
-function isEscapedAt(source, pos) {
-  let backslashes = 0;
-  for (let i = pos - 1;i >= 0 && source[i] === "\\"; i--)
-    backslashes++;
-  return backslashes % 2 === 1;
-}
-function lazyTail(source) {
-  const brace = /\{(\d+),\}$/.exec(source);
-  if (brace && !isEscapedAt(source, brace.index)) {
-    return `${source.slice(0, brace.index)}{${brace[1]},}?`;
-  }
-  const last = source[source.length - 1];
-  if ((last === "+" || last === "*") && !isEscapedAt(source, source.length - 1)) {
-    return `${source}?`;
-  }
-  return source;
-}
-var globalCredsCache = new WeakMap;
-function globalCreds(pats) {
-  let cached = globalCredsCache.get(pats);
-  if (!cached) {
-    cached = pats.creds.map(([re, label]) => [new RegExp(lazyTail(re.source), re.flags.includes("g") ? re.flags : re.flags + "g"), label]);
-    globalCredsCache.set(pats, cached);
-  }
-  return cached;
-}
-var TOKEN_CHAR_CLASS = "A-Za-z0-9_\\-+/=.";
-var TOKEN_RUN = new RegExp(`[${TOKEN_CHAR_CLASS}]+`, "g");
-function tokenRuns(text) {
-  const runs = [];
-  TOKEN_RUN.lastIndex = 0;
-  let m;
-  while (m = TOKEN_RUN.exec(text))
-    runs.push({ start: m.index, end: m.index + m[0].length });
-  return runs;
-}
-function runContaining(runs, pos) {
-  let lo = 0;
-  let hi = runs.length - 1;
-  while (lo <= hi) {
-    const mid = lo + hi >> 1;
-    const r = runs[mid];
-    if (pos < r.start)
-      hi = mid - 1;
-    else if (pos >= r.end)
-      lo = mid + 1;
-    else
-      return r;
-  }
-  return null;
-}
-var PEM_CAP = 65536;
-var PEM_HEADER = /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----/;
-var PEM_BODY_LINE = /^[A-Za-z0-9+/=]*$/;
-var PEM_HEADER_LINE = /^(?:Proc-Type|DEK-Info):/;
-function extendPemBodyFallback(text, headerEnd, capEnd) {
-  let pos = headerEnd;
-  if (text[pos] === "\r")
-    pos++;
-  if (text[pos] === `
-`)
-    pos++;
-  let blanksSeen = 0;
-  while (pos < capEnd) {
-    let nl = text.indexOf(`
-`, pos);
-    if (nl === -1 && text.length <= capEnd)
-      nl = text.length;
-    if (nl === -1 || nl >= capEnd && nl !== text.length)
-      break;
-    let line = text.slice(pos, nl);
-    if (line.endsWith("\r"))
-      line = line.slice(0, -1);
-    if (line.length === 0) {
-      if (++blanksSeen > 1)
-        break;
-    } else if (!PEM_BODY_LINE.test(line) && !PEM_HEADER_LINE.test(line)) {
-      break;
-    }
-    pos = Math.min(nl + 1, text.length);
-  }
-  return pos;
-}
-var FRONT_MAX = 120;
-var KEY_MIN = 32;
-var COLOR = /\x1b\[[0-9;]*[mK]/g;
-var LINE_REST = /^[^A-Za-z0-9\n]{0,12}$/;
-function frontOf(text, start) {
-  const from = Math.max(0, start - FRONT_MAX);
-  const before = text.slice(from, start), nl = before.lastIndexOf(`
-`);
-  if (nl === -1 && from > 0)
-    return null;
-  const front = before.slice(nl + 1).replace(COLOR, "");
-  return front.replace(/\d+|\s+|[^\d\s]/g, (p) => /\d/.test(p) ? "\\d+(?!\\d)" : /\s/.test(p) ? "\\s+(?!\\s)" : p === ":" || p === "-" ? "[:-]" : p.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
-}
-function extendPemBodyBehindFronts(text, start, headerEnd, capEnd, firstMin) {
-  const eol = text.slice(headerEnd, headerEnd + 40).indexOf(`
-`);
-  if (eol === -1 || !LINE_REST.test(text.slice(headerEnd, headerEnd + eol).replace(COLOR, "")))
-    return headerEnd;
-  const front = frontOf(text, start);
-  if (front === null)
-    return headerEnd;
-  const keyLine = new RegExp(`^${front}([A-Za-z0-9+/]*={0,2})(["',;\\\\]{0,4}\\s*)$`);
-  const headerLine = new RegExp(`^${front}(?:Proc-Type|DEK-Info):`);
-  let end = headerEnd, pos = headerEnd + eol + 1, first = 0, total = 0;
-  for (let before = 0;pos < capEnd; ) {
-    let nl = text.indexOf(`
-`, pos);
-    if (nl === -1 && text.length <= capEnd)
-      nl = text.length;
-    if (nl === -1 || nl > capEnd)
-      break;
-    const raw = text.slice(pos, nl), line = raw.replace(COLOR, ""), m = keyLine.exec(line);
-    if (!first && before < 4 && (m ? m[1] === "" : headerLine.test(line)))
-      before++;
-    else if (!m || m[1].length < (first ? 1 : firstMin) || first && m[1].length > first)
-      break;
-    else {
-      end = line === raw ? nl - m[2].length : nl;
-      first ||= m[1].length;
-      total += m[1].length;
-      if (m[1].length < first)
-        break;
-    }
-    pos = nl + 1;
-  }
-  return total >= KEY_MIN ? end : headerEnd;
-}
-var PEM_BODY_ESCAPED = /(?:(?:\\r)?\\n[A-Za-z0-9+/=]*)+/y;
-function extendPemBodyEscaped(text, headerEnd, capEnd) {
-  if (text[headerEnd] !== "\\")
-    return headerEnd;
-  PEM_BODY_ESCAPED.lastIndex = headerEnd;
-  const m = PEM_BODY_ESCAPED.exec(text);
-  return m ? Math.min(headerEnd + m[0].length, capEnd) : headerEnd;
-}
-var PEM_FOOTER_GLOBAL = /-----END ([A-Z0-9 ]*)PRIVATE KEY-----/g;
-var PEM_MAX_HEADERS = 1e4;
-function footerEndsByType(text) {
-  const out = new Map;
-  for (const m of text.matchAll(PEM_FOOTER_GLOBAL)) {
-    const end = m.index + m[0].length;
-    const arr = out.get(m[1]);
-    if (arr)
-      arr.push(end);
-    else
-      out.set(m[1], [end]);
-  }
-  return out;
-}
-function lastAtMost(xs, max) {
-  let lo = 0, hi = xs.length - 1, best = -1;
-  while (lo <= hi) {
-    const mid = lo + hi >> 1;
-    if (xs[mid] <= max) {
-      best = xs[mid];
-      lo = mid + 1;
-    } else
-      hi = mid - 1;
-  }
-  return best;
-}
-function extendPemBlock(text, start, headerEnd, matchText, footerEnds) {
-  const capEnd = Math.min(text.length, start + PEM_CAP);
-  const headerMatch = footerEnds && PEM_HEADER.exec(matchText);
-  if (headerMatch) {
-    const footerLen = `-----END ${headerMatch[1]}PRIVATE KEY-----`.length;
-    const ends = footerEnds.get(headerMatch[1]);
-    if (ends) {
-      const end = lastAtMost(ends, capEnd);
-      if (end !== -1 && end - footerLen >= headerEnd)
-        return { end, bodyEnd: end - footerLen };
-    }
-  }
-  const end = Math.max(extendPemBodyFallback(text, headerEnd, capEnd), extendPemBodyBehindFronts(text, start, headerEnd, capEnd, KEY_MIN), extendPemBodyEscaped(text, headerEnd, capEnd));
-  return { end, bodyEnd: end };
-}
-var KEY_RUN = /[A-Za-z0-9][A-Za-z0-9+/]{15,}/g;
-var KEY_NEXT = /^(?:\\[rnt]|[^A-Za-z0-9]){0,40}[A-Za-z0-9][A-Za-z0-9+/]{15,}/;
-var BASE64_ONLY = /^[A-Za-z0-9+/=]*$/;
-function keyFollows(text, start, headerEnd, bodyEnd, runs) {
-  if (KEY_NEXT.test(text.slice(headerEnd, headerEnd + 100)))
-    return true;
-  let lo = 0, hi = runs.length;
-  while (lo < hi) {
-    const mid = lo + hi >> 1;
-    if (runs[mid] < headerEnd)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo < runs.length && runs[lo] + 16 <= bodyEnd)
-    return true;
-  const lines = text.slice(headerEnd, Math.min(bodyEnd, headerEnd + 2000)).split("-----", 1)[0].split(/\n|\\[rn]/).map((l) => l.trim());
-  if (lines.every((l) => BASE64_ONLY.test(l)) && lines.join("").length >= KEY_MIN)
-    return true;
-  return extendPemBodyBehindFronts(text, start, headerEnd, bodyEnd, 8) > headerEnd;
-}
-var PUBLIC_KEY = /(?:(?<![\w+/.=-])|(?<=(?<![\w+/.=-])[A-Za-z_]\w{0,23}=))ssh-(rsa|ed25519|dss) (AAAA[A-Za-z0-9+/]+)={0,3}(?![\w+/=-]|\.+[\w/-])/y;
-var PUBLIC_KEY_PARTS = { rsa: 3, ed25519: 2, dss: 5 };
-function isPublicKey(text, start) {
-  PUBLIC_KEY.lastIndex = start;
-  const m = PUBLIC_KEY.exec(text);
-  if (!m || m[2].length > 8192)
-    return false;
-  const bytes = atob(m[2].length % 4 === 1 ? m[2].slice(0, -1) : m[2]);
-  const byte = (i) => bytes.charCodeAt(i);
-  let at = 0;
-  for (let part = 0;part < PUBLIC_KEY_PARTS[m[1]]; part++) {
-    if (at + 4 > bytes.length)
-      return true;
-    at += 4 + byte(at) * 2 ** 24 + byte(at + 1) * 2 ** 16 + byte(at + 2) * 2 ** 8 + byte(at + 3);
-  }
-  return bytes.length <= at;
-}
-function collectRawMatches(text, patterns) {
-  const out = [];
-  let footerEnds;
-  let keyRuns;
-  let pemHeaders = 0;
-  for (const [re, label] of globalCreds(patterns)) {
-    for (const m of text.matchAll(re)) {
-      if (isPublicKey(text, m.index))
-        continue;
-      const start = m.index;
-      const headerEnd = start + m[0].length;
-      if (PEM_HEADER.test(m[0])) {
-        footerEnds ??= footerEndsByType(text);
-        const lookup = ++pemHeaders <= PEM_MAX_HEADERS ? footerEnds : null;
-        const { end, bodyEnd } = extendPemBlock(text, start, headerEnd, m[0], lookup);
-        keyRuns ??= Array.from(text.matchAll(KEY_RUN), (r) => r.index);
-        if (keyFollows(text, start, headerEnd, bodyEnd, keyRuns))
-          out.push({ start, end, label, rightNoExtend: true });
-      } else {
-        out.push({ start, end: headerEnd, label });
-      }
-    }
-  }
-  return out;
-}
-function mergeSpans(text, raw) {
-  const allLabels = new Set;
-  const runs = tokenRuns(text);
-  const extended = raw.map((m) => {
-    allLabels.add(m.label);
-    const leftRun = runContaining(runs, m.start);
-    const rightRun = m.rightNoExtend ? null : runContaining(runs, m.end);
-    return {
-      start: leftRun ? Math.min(m.start, leftRun.start) : m.start,
-      end: rightRun ? Math.max(m.end, rightRun.end) : m.end,
-      label: m.label,
-      earliestStart: m.start
-    };
-  });
-  extended.sort((a, b) => a.start - b.start || a.earliestStart - b.earliestStart);
-  const merged = [];
-  for (const span of extended) {
-    const last = merged[merged.length - 1];
-    if (last && span.start <= last.end) {
-      last.end = Math.max(last.end, span.end);
-      if (span.earliestStart < last.earliestStart) {
-        last.label = span.label;
-        last.earliestStart = span.earliestStart;
-      }
-    } else {
-      merged.push({ ...span });
-    }
-  }
-  return { merged, allLabels };
-}
-function redactText(text, patterns = DEFAULT_PATTERNS) {
-  if (!patterns)
-    return { text, count: 0, labels: [] };
-  const raw = collectRawMatches(text, patterns);
-  if (raw.length === 0)
-    return { text, count: 0, labels: [] };
-  const { merged, allLabels } = mergeSpans(text, raw);
-  const parts = [];
-  let cursor = 0;
-  for (const span of merged) {
-    parts.push(text.slice(cursor, span.start), `[REDACTED:${span.label}]`);
-    cursor = span.end;
-  }
-  parts.push(text.slice(cursor));
-  return { text: parts.join(""), count: merged.length, labels: [...allLabels] };
-}
-var warn2 = (code, message) => ({ level: "warn", code, message });
-function redactValue(value, patterns = DEFAULT_PATTERNS, limits = {}) {
-  if (!patterns)
-    return { value, count: 0, labels: [], truncatedScan: false };
-  const maxChars = limits.maxChars ?? DEFAULT_MAX_CHARS;
-  const maxDepth = limits.maxDepth ?? DEFAULT_MAX_DEPTH;
-  let count = 0;
-  const labels = new Set;
-  let chars = 0;
-  let aborted = false;
-  let sawNonPlain = false;
-  const onPath = new WeakSet;
-  const done = new WeakMap;
-  function redactString(s) {
-    chars += s.length;
-    if (chars > maxChars) {
-      aborted = true;
-      return { value: s, changed: false };
-    }
-    const r = redactText(s, patterns);
-    if (r.count > 0) {
-      count += r.count;
-      for (const l of r.labels)
-        labels.add(l);
-    }
-    return { value: r.text, changed: r.count > 0 };
-  }
-  function walk(v, depth) {
-    if (aborted)
-      return { value: v, changed: false };
-    if (typeof v === "string")
-      return redactString(v);
-    if (v === null || typeof v !== "object")
-      return { value: v, changed: false };
-    if (depth > maxDepth) {
-      aborted = true;
-      return { value: v, changed: false };
-    }
-    const obj = v;
-    const cached = done.get(obj);
-    if (cached)
-      return cached;
-    if (onPath.has(obj)) {
-      aborted = true;
-      return { value: v, changed: false };
-    }
-    if (Array.isArray(obj)) {
-      onPath.add(obj);
-      let changed = false;
-      const out = [];
-      for (const item of obj) {
-        const r = walk(item, depth + 1);
-        if (aborted) {
-          onPath.delete(obj);
-          return { value: v, changed: false };
-        }
-        out.push(r.value);
-        changed = changed || r.changed;
-      }
-      onPath.delete(obj);
-      const result = { value: changed ? out : obj, changed };
-      done.set(obj, result);
-      return result;
-    }
-    if (!isPlainObject(obj)) {
-      sawNonPlain = true;
-      const result = { value: obj, changed: false };
-      done.set(obj, result);
-      return result;
-    }
-    onPath.add(obj);
-    let changed = false;
-    const out = Object.create(null);
-    for (const [k, val] of Object.entries(obj)) {
-      const kr = redactString(k);
-      if (aborted) {
-        onPath.delete(obj);
-        return { value: v, changed: false };
-      }
-      const vr = walk(val, depth + 1);
-      if (aborted) {
-        onPath.delete(obj);
-        return { value: v, changed: false };
-      }
-      let finalKey = kr.value;
-      if (Object.prototype.hasOwnProperty.call(out, finalKey)) {
-        let n = 2;
-        while (Object.prototype.hasOwnProperty.call(out, `${finalKey}#${n}`))
-          n++;
-        finalKey = `${finalKey}#${n}`;
-        changed = true;
-      }
-      out[finalKey] = vr.value;
-      changed = changed || kr.changed || vr.changed;
-    }
-    onPath.delete(obj);
-    const result = { value: changed ? out : obj, changed };
-    done.set(obj, result);
-    return result;
-  }
-  const top = walk(value, 0);
-  if (aborted)
-    return { value, count: 0, labels: [], truncatedScan: true };
-  return { value: top.value, count, labels: [...labels], truncatedScan: sawNonPlain };
-}
-function injectionMarkers(text) {
-  if (INJECTION_MARKERS.some((re) => re.test(text))) {
-    return [warn2("output-injection-marker", "output contains a prompt-injection marker.")];
-  }
-  return [];
 }
 // src/audit.ts
 var KEY_ORDER = ["ts", "kit", "harness", "hook", "tool", "kind", "rule", "detail", "snippet"];
@@ -3504,11 +4317,14 @@ export {
   VERSION,
   coexistencePolicy,
   detectAitc,
+  discardsWork,
   evaluateBash,
   evaluateMcpInput,
   evaluateWebQuery,
   formatAuditLine,
   injectionMarkers,
+  keepUnsavedWork,
+  keptWork,
   mcpServerOf,
   parsePatterns,
   redactText,
