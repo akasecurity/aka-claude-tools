@@ -8,6 +8,23 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.1] The name of a hidden key stays, unsaved work is copied in more setups
+
+Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
+### Added
+- **More kinds of keys are found:** fine-grained GitHub tokens, GitLab tokens, npm tokens and Google API keys. They are
+  replaced in results, and stopped in commands and MCP input like the others.
+
+### Fixed
+- **The name of a hidden key stays.** In a line of an `.env` file the marker took the name with it. It is now
+  `GITHUB_TOKEN=[REDACTED:…]`. Without the name, Claude often took the line for a leaked secret and suggested a rotation.
+- **Unsaved git work is copied also when a guard runs without the user's `HOME`,** as in a setup that starts the guards with an
+  empty environment. A command such as `cd ~/x && git reset --hard` got no copy there, and nobody was told.
+- **A secret in a result over 5 million characters is replaced too.** Such a result was passed on unchecked, with a warning.
+  The warning is now only for a result that is nested too deeply to check.
+
 ## [0.7.0] Secrets met by accident stay out of the model, unsaved git work is kept
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
@@ -592,7 +609,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.0...v0.6.1

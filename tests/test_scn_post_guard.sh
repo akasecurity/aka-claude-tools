@@ -316,11 +316,11 @@ got="$(jq -r '.hookSpecificOutput.updatedMCPToolOutput|"\(.[0].text) \(.[1].reso
 [ "$got" = "[REDACTED:GitHub token] [REDACTED:GitHub token]" ] && echo "  ok   a block too deep to scan as a whole: its text is still redacted, without the note" \
   || { echo "  FAIL deep mcp block: $got"; fails=$((fails+1)); }
 
-echo "fix 5 — one oversized MCP block does not disable redaction for the rest of the response:"
+echo "fix 5 — a very large MCP block is redacted like the others:"
 mcp_mixed_size="$tmp/mcp-mixed.json"
 bun -e '
 const GHP = "ghp_0123456789abcdefghij0123456789ABCD";
-const big = "a".repeat(6_000_000);
+const big = "a line\n".repeat(860_000) + GHP + "\nend"; // over 6,000,000 characters
 const input = JSON.stringify({tool_name:"mcp__x__y", tool_response:[
   {type:"text", text: "leak here: " + GHP},
   {type:"text", text: big},
@@ -333,13 +333,12 @@ GOT=$?
 set -e
 [ "$GOT" = 0 ] && echo "  ok   mixed-size mcp response: exit 0" || { echo "  FAIL mixed-size mcp response: exit $GOT"; fails=$((fails+1)); }
 expect_err "mixed-size mcp response: redact notice (small block)" "post-guard: redacted"
-expect_err "mixed-size mcp response: truncated notice (big block)" "post-guard: output too large to scan; passed through unredacted."
-[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[0].text' "$tmp/out")" = "leak here: [REDACTED:GitHub token]" ] \
-  && echo "  ok   the normally-sized block is still redacted" \
-  || { echo "  FAIL small block not redacted: $(jq -c '.hookSpecificOutput.updatedMCPToolOutput[0]' "$tmp/out")"; fails=$((fails+1)); }
-[ "$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[1].text | length' "$tmp/out")" = "6000000" ] \
-  && echo "  ok   the oversized block is left raw (untouched, full length)" \
-  || { echo "  FAIL oversized block was altered or truncated"; fails=$((fails+1)); }
+expect_err "mixed-size mcp response: both blocks counted" "post-guard: redacted 2 secret value(s)"
+got="$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[0].text' "$tmp/out")"
+[[ "$got" = "leak here: [REDACTED:GitHub token"* ]] && echo "  ok   the small block is redacted" || { echo "  FAIL small block: $got"; fails=$((fails+1)); }
+got="$(jq -r '.hookSpecificOutput.updatedMCPToolOutput[1].text[-40:]' "$tmp/out")"
+[[ "$got" = *$'\na line\n[REDACTED:GitHub token]\nend' ]] && echo "  ok   the token at the end of the large block is redacted" \
+  || { echo "  FAIL large block ends with: $got"; fails=$((fails+1)); }
 
 echo "fix 6 — a non-text (image) Read result is never scanned, even though it looks token-shaped:"
 read_image="$(jq -cn --arg s "$GHP" '{tool_name:"Read",tool_response:{type:"image",file:{base64:$s,type:"image/png",originalSize:100}}}')"
@@ -353,6 +352,17 @@ expect_out() {
   local got; got="$(jq -r "$2" "$tmp/out" 2>/dev/null)"
   if [ "$got" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: want '$3', got '$got'"; fails=$((fails+1)); fi
 }
+echo "A line of an .env file keeps its name, for a new kind of key too:"
+npmkey="npm""_${GHP#ghp_}xy"
+run "$h" "$(jq -cn --arg s "A=1
+GITHUB_TOKEN=$GHP
+NPM_TOKEN=$npmkey
+B=2" '{tool_name:"Read",tool_response:{type:"text",file:{filePath:"/.env",content:$s,numLines:4,startLine:1,totalLines:4}}}')"
+expect_out ".env: the names stay, the values go" '.hookSpecificOutput.updatedToolOutput.file.content' "A=1
+GITHUB_TOKEN=$NOTED
+NPM_TOKEN=[REDACTED:npm token]
+B=2"
+
 echo "Grep, an MCP resource and a notebook are redacted; binary data in them stays:"
 run "$h" "$(jq -cn --arg s "$GHP" '{tool_name:"Grep",tool_response:{mode:"content",numFiles:0,filenames:[],content:("f.txt:2:" + $s),numLines:1}}')"
 expect_out "Grep: redacted in its own shape" '.hookSpecificOutput.updatedToolOutput | "\(.mode) \(.numLines) \(.content)"' "content 1 f.txt:2:$NOTED"
@@ -386,11 +396,11 @@ bash_image="$(jq -c --arg s "$GHP" '.tool_response.stdout = ("data:image/png;bas
 expect_exit "Bash image response: exit 0" 0 "$h" "$bash_image"
 expect_no_stdout "Bash image response: no rewrite"
 
-echo "large output (Read, real fixture content extended): aborts the scan, no rewrite, truncated notice on both channels:"
+echo "large output (Read, real fixture content extended): a token at its end is redacted, in time:"
 big="$tmp/big.json"
 bun -e '
 const fixture = await Bun.file(process.argv[1]).json();
-fixture.tool_response.file.content = "a".repeat(6_000_000);
+fixture.tool_response.file.content = "a line\n".repeat(860_000) + "ghp_0123456789abcdefghij0123456789ABCD\nend";
 await Bun.write(process.argv[2], JSON.stringify(fixture));
 ' "$FIXDIR/Read.json" "$big"
 start=$(date +%s)
@@ -402,13 +412,15 @@ end=$(date +%s)
 elapsed=$((end - start))
 [ "$GOT" = 0 ] && echo "  ok   large output: exit 0" || { echo "  FAIL large output: exit $GOT"; fails=$((fails+1)); }
 [ "$elapsed" -lt 3 ] && echo "  ok   large output: finished in ${elapsed}s (< 3s)" || { echo "  FAIL large output: took ${elapsed}s"; fails=$((fails+1)); }
-expect_err "large output: truncated-scan notice" "post-guard: output too large to scan; passed through unredacted."
-[ "$(jq -r '.systemMessage // "absent"' "$tmp/out")" = "post-guard: output too large to scan; passed through unredacted." ] \
-  && echo "  ok   large output: truncated-scan notice also on stdout systemMessage" \
-  || { echo "  FAIL large output: unexpected stdout: $(cat "$tmp/out")"; fails=$((fails+1)); }
-[ "$(jq -r 'has("hookSpecificOutput")' "$tmp/out")" = "false" ] \
-  && echo "  ok   large output: no hookSpecificOutput (no rewrite, no injection context)" \
-  || { echo "  FAIL large output: unexpected hookSpecificOutput: $(cat "$tmp/out")"; fails=$((fails+1)); }
+got="$(jq -r '.hookSpecificOutput.updatedToolOutput.file.content[-60:]' "$tmp/out")"
+[[ "$got" != *ghp_* && "$got" = *"]"$'\n'end ]] && echo "  ok   large output: the token at its end is redacted" || { echo "  FAIL large output ends with: $got"; fails=$((fails+1)); }
+
+echo "output that is nested too deeply to scan: no rewrite, a notice on both channels:"
+DEEP_MSG='post-guard: output nested too deeply to scan; passed through unredacted.'
+run "$h" "$(jq -cn --arg s "$GHP" --argjson d "$deep" '{tool_name:"mcp__x__y",tool_response:{a:$s,d:$d}}')"
+expect_err "deep output: notice" "$DEEP_MSG"
+[ "$(jq -c . "$tmp/out")" = "$(jq -cn --arg m "$DEEP_MSG" '{systemMessage:$m}')" ] && echo "  ok   deep output: only the notice on stdout" \
+  || { echo "  FAIL deep output: $(cat "$tmp/out")"; fails=$((fails+1)); }
 
 echo "internal failure: exactly one stderr line, no stdout, exit 0 (never blocks):"
 h2="$(fresh_hooks nocore)"; rm -f "$h2/lib/guard-core.js"

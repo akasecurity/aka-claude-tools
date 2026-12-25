@@ -28,5 +28,10 @@ fixtures=tests/fixtures/guard-core-conformance.json
 if grep -nE '/Users/[a-z]|/home/[a-z]|\.ts\.net|(^|[^0-9])10\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.' $L/guard-core.js $L/guard-core.d.ts; then
   echo "FAIL: host-specific literal in vendored core"; exit 1
 fi
+# The guards for outgoing text read secret-patterns.json, the one for results the list inside guard-core.js.
+bun -e "import('./$L/guard-core.js').then(async (m) => {
+  const own = m.parsePatterns(await Bun.file('./$L/secret-patterns.json').json());
+  if (String(own?.creds) !== String(m.DEFAULT_PATTERNS.creds)) process.exit(1);
+})" || { echo "FAIL: secret-patterns.json differs from the list in guard-core.js — re-run tools/vendor-guard-core.sh"; exit 1; }
 bun -e "import('./$L/guard-core.js').then(m => { if (m.VERSION !== '$(jq -r .version "$lock")') process.exit(1) })"
 echo "PASS vendored guard-core $(jq -r .version "$lock")"

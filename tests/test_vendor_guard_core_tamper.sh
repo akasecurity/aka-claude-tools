@@ -13,7 +13,7 @@ copy() {
   mkdir -p "$d/tests/fixtures" "$d/config/hooks/lib" "$d/shared/lib"
   cp "$REPO_ROOT/tests/test_vendor_guard_core.sh" "$d/tests/"
   cp "$REPO_ROOT/tests/fixtures/guard-core-conformance.json" "$d/tests/fixtures/"
-  cp "$REPO_ROOT"/config/hooks/lib/guard-core.{js,d.ts,lock.json} "$d/config/hooks/lib/"
+  cp "$REPO_ROOT"/config/hooks/lib/{guard-core.{js,d.ts,lock.json},secret-patterns.json} "$d/config/hooks/lib/"
   cp "$REPO_ROOT/shared/lib/guard-core-cli.js" "$d/shared/lib/"
   printf '%s\n' "$d"
 }
@@ -29,5 +29,8 @@ assert_fail "code injected into the CLI's licence header fails the vendor check"
 
 d="$(copy)"; inject "$d/config/hooks/lib/guard-core.js" 3
 assert_fail "code injected into guard-core.js's licence header fails the vendor check" bash "$d/tests/test_vendor_guard_core.sh"
+
+d="$(copy)"; sed -i.bak '/npm token/d' "$d/config/hooks/lib/secret-patterns.json"
+assert_fail "a list of key shapes that lacks one of guard-core's fails the vendor check" bash "$d/tests/test_vendor_guard_core.sh"
 
 t_summary

@@ -72,6 +72,8 @@ cli=shared/lib/guard-core-cli.js
 } > "$cli"
 chmod 0755 "$cli"
 cp "$src/dist/guard-core.d.ts" config/hooks/lib/
+# The guards read the list of key shapes from their own file, so it comes along.
+cp "$src/data/secret-patterns.json" config/hooks/lib/
 mkdir -p tests/fixtures
 cp "$src/fixtures/conformance.json" tests/fixtures/guard-core-conformance.json
 fixtures_sha="$(shasum -a 256 tests/fixtures/guard-core-conformance.json | cut -d' ' -f1)"

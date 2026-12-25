@@ -49,6 +49,10 @@ var secret_patterns_default = {
     { pattern: "AKIA[0-9A-Z]{16}", label: "AWS access key id" },
     { pattern: "gh[pousr]_[0-9A-Za-z]{30,}", label: "GitHub token" },
     { pattern: "xox[baprs]-[0-9A-Za-z-]{10,}", label: "Slack token" },
+    { pattern: "github_pat_[0-9A-Za-z]{22}_[0-9A-Za-z]{30,}", label: "GitHub fine-grained token" },
+    { pattern: "glpat-[0-9A-Za-z_-]{20,}", label: "GitLab token" },
+    { pattern: "npm_[0-9A-Za-z]{36}", label: "npm token" },
+    { pattern: "(\\b|%[0-9A-Fa-f]{2}|\\\\[nrt])AIza[0-9A-Za-z_-]{35}", label: "Google API key" },
     { pattern: "ssh-(rsa|ed25519|dss) AAAA[0-9A-Za-z+/]{20,}", label: "SSH key body" },
     { pattern: "-----BEGIN [A-Z ]*PRIVATE KEY-----", label: "Private key block" }
   ]
@@ -173,6 +177,7 @@ function runContaining(runs, pos) {
   }
   return null;
 }
+var NAME_BEFORE = /^-{0,2}(?:[A-Za-z_][\w-]{0,23}|[A-Z_]{1,60}|[a-z_-]{1,60})=$/;
 var PEM_CAP = 65536;
 var PEM_HEADER = /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----/;
 var ONLY_HEADER = new RegExp(`^${PEM_HEADER.source}$`);
@@ -383,7 +388,7 @@ function mergeSpans(text, raw) {
     const leftRun = runContaining(runs, m.start);
     const rightRun = m.rightNoExtend ? null : runContaining(runs, m.end);
     return {
-      start: leftRun ? Math.min(m.start, leftRun.start) : m.start,
+      start: leftRun && leftRun.start < m.start && !NAME_BEFORE.test(text.slice(leftRun.start, m.start)) ? leftRun.start : m.start,
       end: rightRun ? Math.max(m.end, rightRun.end) : m.end,
       label: m.label,
       earliestStart: m.start
