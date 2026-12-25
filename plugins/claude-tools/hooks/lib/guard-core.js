@@ -1058,8 +1058,9 @@ import { spawnSync as spawnSync2 } from "child_process";
 // src/egress/installed-version.ts
 import { randomBytes } from "crypto";
 import { spawnSync } from "child_process";
-import { accessSync, closeSync as closeSync2, constants as constants2, openSync as openSync2, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
-import { delimiter, join, resolve } from "path";
+import { accessSync, closeSync as closeSync2, constants as constants2, existsSync, openSync as openSync2, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { homedir } from "os";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "path";
 
 // src/egress/own-file.ts
 import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
@@ -1120,10 +1121,42 @@ function findBinary(name, pathVar) {
   }
   return null;
 }
+var real = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+function accountHome() {
+  const ask = (program, args) => spawnSync(program, args, { encoding: "utf-8", timeout: 1000 }).stdout?.trim() ?? "";
+  const name = ask("/usr/bin/id", ["-un"]);
+  const home = /^\w[\w.-]*$/.test(name) ? ask("/bin/sh", ["-c", `echo ~${name}`]) : "";
+  return real(isAbsolute(home) ? home : homedir());
+}
+function inProject(dir, from) {
+  for (let at = real(from);dirname(at) !== at; at = dirname(at)) {
+    if (dir !== at && !dir.startsWith(at + sep))
+      continue;
+    if ((existsSync(join(at, ".git")) || existsSync(join(at, ".claude"))) && at !== accountHome())
+      return true;
+  }
+  return false;
+}
+function findTrufflehog(pathVar = process.env.PATH) {
+  const from = [process.cwd(), process.env.CLAUDE_PROJECT_DIR].filter((f) => !!f);
+  for (const dir of (pathVar ?? "").split(delimiter)) {
+    if (!isAbsolute(dir))
+      continue;
+    const found = findBinary("trufflehog", dir);
+    if (found && !from.some((f) => inProject(real(dir), f)))
+      return found;
+  }
+  return null;
+}
 var VERSION_TIMEOUT_MS = 5000;
 var memo;
-function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS) {
-  const path = findBinary("trufflehog", pathVar);
+function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS, path = findTrufflehog(pathVar)) {
   if (!path)
     return null;
   let st;
@@ -1175,8 +1208,8 @@ function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERS
 // src/egress/keyword-lists.ts
 import { randomBytes as randomBytes2 } from "crypto";
 import { closeSync as closeSync3, mkdirSync, openSync as openSync3, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
-import { homedir } from "os";
-import { isAbsolute, join as join2 } from "path";
+import { homedir as homedir2 } from "os";
+import { isAbsolute as isAbsolute2, join as join2 } from "path";
 
 // src/egress/prefilter-refinements.ts
 var REFINED_KEYWORDS = {
@@ -2294,7 +2327,7 @@ var MAX_LIST_BYTES = 8 * 1024 * 1024;
 var VERSION_RE = /^\d+\.\d+\.\d+$/;
 function counterDir() {
   const xdg = process.env.XDG_CACHE_HOME;
-  return join2(xdg && isAbsolute(xdg) ? xdg : join2(homedir(), ".cache"), "guard-core");
+  return join2(xdg && isAbsolute2(xdg) ? xdg : join2(homedir2(), ".cache"), "guard-core");
 }
 var keywordListDir = () => import.meta.dirname;
 var keywordFile = (dir, version) => join2(dir, `trufflehog-keywords-${version}.json`);
@@ -2393,6 +2426,9 @@ function notePrefilterOff(version, now = new Date) {
 var SCAN_TIMEOUT_MS = 15000;
 var trufflehogScanner = (text) => scan(text);
 function scan(text, listDir, timeoutMs = SCAN_TIMEOUT_MS) {
+  const binary = findTrufflehog();
+  if (!binary)
+    return "unavailable";
   const version = installedTrufflehogVersion();
   if (version) {
     const list = keywordsForVersion(version, listDir);
@@ -2401,7 +2437,7 @@ function scan(text, listDir, timeoutMs = SCAN_TIMEOUT_MS) {
     if (!list)
       notePrefilterOff(version);
   }
-  const r = spawnSync2("trufflehog", ["stdin", "--json", "--no-update", "--no-verification"], { input: text, encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
+  const r = spawnSync2(binary, ["stdin", "--json", "--no-update", "--no-verification"], { input: text, encoding: "utf-8", timeout: timeoutMs, killSignal: "SIGKILL" });
   if ((r.stdout || "").includes('"DetectorName"'))
     return "found";
   if (r.error?.code === "ENOENT")
@@ -3613,9 +3649,9 @@ function evaluateWebQuery(text, ctx = {}) {
 // src/git/keep.ts
 import { spawn, spawnSync as spawnSync3 } from "child_process";
 import { createHash } from "crypto";
-import { existsSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync, readdirSync, renameSync as renameSync3, rmSync, writeFileSync as writeFileSync3 } from "fs";
-import { homedir as homedir2 } from "os";
-import { basename, dirname, isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+import { existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync2, mkdtempSync, readdirSync, renameSync as renameSync3, rmSync, writeFileSync as writeFileSync3 } from "fs";
+import { homedir as homedir3 } from "os";
+import { basename, dirname as dirname2, isAbsolute as isAbsolute3, join as join3, resolve as resolve2 } from "path";
 var STORE = "aka-saved";
 var BEFORE_COMMAND = new Set(["{", "then", "do", "else", "if", "elif", "while", "until", "!", "time", "command", "env", "sudo", "nohup", "rtk"]);
 var GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
@@ -3651,7 +3687,7 @@ function throwsAway(sub, all) {
   }
 }
 function userHome() {
-  const set = homedir2();
+  const set = homedir3();
   try {
     if (readdirSync(set).length)
       return set;
@@ -3659,7 +3695,7 @@ function userHome() {
   const ask = (program, args) => spawnSync3(program, args, { encoding: "utf-8", timeout: 1000 }).stdout?.trim() ?? "";
   const name = ask("/usr/bin/id", ["-un"]);
   const home = /^\w[\w.-]*$/.test(name) ? ask("/bin/sh", ["-c", `echo ~${name}`]) : "";
-  return isAbsolute2(home) ? home : set;
+  return isAbsolute3(home) ? home : set;
 }
 function discardsWork(command, cwd) {
   if (!/\bgit\b/.test(command) || !/\b(?:reset|checkout|switch|restore|clean)\b/.test(command))
@@ -3677,7 +3713,7 @@ function discardsWork(command, cwd) {
     });
     if (/[$*?]/.test(full) || full === "-" || full.length > 4096)
       return null;
-    return isAbsolute2(full) ? full : here && resolve2(here, full);
+    return isAbsolute3(full) ? full : here && resolve2(here, full);
   };
   const run = (words) => {
     let i = 0;
@@ -3786,7 +3822,7 @@ function storeOf(git, dir) {
   return join3(resolve2(dir, git(dir, ["rev-parse", "--git-common-dir"]).replace(/\n$/, "")), STORE);
 }
 function makeStore(git, store) {
-  if (existsSync(join3(store, "HEAD")))
+  if (existsSync2(join3(store, "HEAD")))
     return;
   const made = mkdtempSync(`${store}-`);
   try {
@@ -3797,7 +3833,7 @@ function makeStore(git, store) {
     renameSync3(made, store);
   } catch (e) {
     rmSync(made, { recursive: true, force: true });
-    if (!existsSync(join3(store, "HEAD")))
+    if (!existsSync2(join3(store, "HEAD")))
       throw e;
   }
 }
@@ -3914,7 +3950,7 @@ function tidy(git, top, store, { copies = 50, minAgeMs = 7 * 86400000 }) {
           rmSync(join3(folder, f), { recursive: true, force: true });
     };
     old(store, /^index-|\.lock$/);
-    old(dirname(store), new RegExp(`^${STORE}-`));
+    old(dirname2(store), new RegExp(`^${STORE}-`));
   }
   const refs = git(top, ["for-each-ref", "--sort=-refname", "--format=%(refname)", REFS], { store }).split(`
 `).filter(Boolean);
@@ -3930,7 +3966,7 @@ function losing(command, cwd) {
   const dirs = new Map;
   try {
     for (const loss of discardsWork(command, cwd))
-      if (loss.dir && existsSync(loss.dir))
+      if (loss.dir && existsSync2(loss.dir))
         dirs.set(loss.dir, [...dirs.get(loss.dir) ?? [], loss]);
   } catch {}
   return dirs;
@@ -3958,7 +3994,7 @@ function keptWork(command, cwd, opts = {}) {
   return [...losing(command, cwd).keys()].flatMap((dir) => {
     try {
       const store = storeOf(git, dir);
-      if (!existsSync(store))
+      if (!existsSync2(store))
         return [];
       const refs = git(dir, ["for-each-ref", "--format=%(refname)", NOTES], { store }).split(`
 `).filter((ref) => ref.endsWith(`-${mark(command, cwd)}`) || ref && ref < fresh);
@@ -4138,7 +4174,7 @@ var RULES = [
     return "rtk read " + b.slice("cat".length).trimStart();
   },
   (b) => (withArgs(b, "grep") || withArgs(b, "rg")) && !CRED_PATH.test(b) ? front(b) : null,
-  (b) => startsWithWord(leadWord(b), "ls") ? front(b) : null,
+  (b) => startsWithWord(leadWord(b), "ls") && !/\s-/.test(b) ? front(b) : null,
   (b) => startsWithWord(leadWord(b), "tree") ? front(b) : null,
   (b) => withArgs(b, "find") ? front(b) : null,
   (b) => withArgs(b, "diff") ? front(b) : null,
@@ -4230,8 +4266,8 @@ function rewrite(command) {
   return null;
 }
 // src/aitc/detect.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2 } from "fs";
-import { isAbsolute as isAbsolute3, join as join4, resolve as resolve3 } from "path";
+import { existsSync as existsSync3, readdirSync as readdirSync2 } from "fs";
+import { isAbsolute as isAbsolute4, join as join4, resolve as resolve3 } from "path";
 var MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 var DEFAULT_ROOTS = {
   claude: [".claude"],
@@ -4278,7 +4314,7 @@ function projectDisabledClaudePlugins(projectDir, readFile, exists) {
   return (key) => disabled.has(key);
 }
 function detectAitc(harness, opts) {
-  const exists = opts.exists ?? existsSync2;
+  const exists = opts.exists ?? existsSync3;
   const readdir = opts.readdir ?? ((p) => {
     try {
       return readdirSync2(p);
@@ -4293,12 +4329,12 @@ function detectAitc(harness, opts) {
       return null;
     }
   });
-  const home = isAbsolute3(opts.home) ? opts.home : null;
+  const home = isAbsolute4(opts.home) ? opts.home : null;
   const rawRoots = opts.roots !== undefined ? opts.roots : home ? DEFAULT_ROOTS[harness].map((r) => join4(home, r)) : [];
-  const roots = [...new Set(rawRoots.filter((r) => !!r && isAbsolute3(r)).map((r) => resolve3(r)))];
+  const roots = [...new Set(rawRoots.filter((r) => !!r && isAbsolute4(r)).map((r) => resolve3(r)))];
   const markers = [];
   if (harness === "claude") {
-    const projectDir = opts.projectDir !== undefined && isAbsolute3(opts.projectDir) ? resolve3(opts.projectDir) : null;
+    const projectDir = opts.projectDir !== undefined && isAbsolute4(opts.projectDir) ? resolve3(opts.projectDir) : null;
     const projectDisabled = projectDir ? projectDisabledClaudePlugins(projectDir, readFile, exists) : () => false;
     for (const r of roots) {
       const cache = join4(r, "plugins/cache");

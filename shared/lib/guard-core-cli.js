@@ -27,15 +27,15 @@
  */
 
 // src/cli.ts
-import { existsSync } from "fs";
-import { isAbsolute as isAbsolute2, join as join5 } from "path";
+import { existsSync as existsSync2 } from "fs";
+import { isAbsolute as isAbsolute3, join as join5 } from "path";
 
 // src/egress/keywords-refresh.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { randomBytes as randomBytes2 } from "crypto";
 import { closeSync as closeSync3, mkdirSync, mkdtempSync as mkdtempSync2, openSync as openSync3, readFileSync, renameSync as renameSync2, rmSync as rmSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
-import { dirname, join as join4 } from "path";
+import { dirname as dirname2, join as join4 } from "path";
 
 // scripts/trufflehog-keywords/corpus_main.go.txt
 var corpus_main_go_default = `package main
@@ -1776,8 +1776,9 @@ function checkTrufflehogCorpus(opts) {
 // src/egress/installed-version.ts
 import { randomBytes } from "crypto";
 import { spawnSync as spawnSync2 } from "child_process";
-import { accessSync, closeSync as closeSync2, constants as constants2, openSync as openSync2, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
-import { delimiter, join as join2, resolve } from "path";
+import { accessSync, closeSync as closeSync2, constants as constants2, existsSync, openSync as openSync2, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { homedir } from "os";
+import { delimiter, dirname, isAbsolute, join as join2, resolve, sep } from "path";
 
 // src/egress/own-file.ts
 import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
@@ -1825,10 +1826,42 @@ function findBinary(name, pathVar) {
   }
   return null;
 }
+var real = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+function accountHome() {
+  const ask = (program, args) => spawnSync2(program, args, { encoding: "utf-8", timeout: 1000 }).stdout?.trim() ?? "";
+  const name = ask("/usr/bin/id", ["-un"]);
+  const home = /^\w[\w.-]*$/.test(name) ? ask("/bin/sh", ["-c", `echo ~${name}`]) : "";
+  return real(isAbsolute(home) ? home : homedir());
+}
+function inProject(dir, from) {
+  for (let at = real(from);dirname(at) !== at; at = dirname(at)) {
+    if (dir !== at && !dir.startsWith(at + sep))
+      continue;
+    if ((existsSync(join2(at, ".git")) || existsSync(join2(at, ".claude"))) && at !== accountHome())
+      return true;
+  }
+  return false;
+}
+function findTrufflehog(pathVar = process.env.PATH) {
+  const from = [process.cwd(), process.env.CLAUDE_PROJECT_DIR].filter((f) => !!f);
+  for (const dir of (pathVar ?? "").split(delimiter)) {
+    if (!isAbsolute(dir))
+      continue;
+    const found = findBinary("trufflehog", dir);
+    if (found && !from.some((f) => inProject(real(dir), f)))
+      return found;
+  }
+  return null;
+}
 var VERSION_TIMEOUT_MS = 5000;
 var memo;
-function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS) {
-  const path = findBinary("trufflehog", pathVar);
+function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERSION_TIMEOUT_MS, path = findTrufflehog(pathVar)) {
   if (!path)
     return null;
   let st;
@@ -1878,7 +1911,7 @@ function installedTrufflehogVersion(pathVar = process.env.PATH, timeoutMs = VERS
 }
 
 // src/egress/keyword-lists.ts
-import { isAbsolute, join as join3 } from "path";
+import { isAbsolute as isAbsolute2, join as join3 } from "path";
 var MAX_LIST_BYTES = 8 * 1024 * 1024;
 var VERSION_RE = /^\d+\.\d+\.\d+$/;
 var keywordListDir = () => import.meta.dirname;
@@ -1998,7 +2031,7 @@ function run(cmd, args, cwd) {
   return r.stdout;
 }
 function writeAtomic(file, body) {
-  mkdirSync(dirname(file), { recursive: true, mode: 448 });
+  mkdirSync(dirname2(file), { recursive: true, mode: 448 });
   const tmp = `${file}.${process.pid}.${randomBytes2(8).toString("hex")}.tmp`;
   let fd;
   let created = false;
@@ -2040,7 +2073,7 @@ function keywordsRefresh(dir = keywordListDir()) {
     fail("trufflehog is not installed (not found on PATH)");
     return REFRESH_EXIT.noTrufflehog;
   }
-  const version = installedTrufflehogVersion(pathVar);
+  const version = installedTrufflehogVersion(pathVar, undefined, binary);
   if (!version) {
     fail(`could not read the version of ${binary}`);
     return REFRESH_EXIT.error;
@@ -2108,8 +2141,8 @@ function main(argv) {
   if (noun === "keywords" && verb === "refresh" && rest.length === 0) {
     if (flag === undefined)
       return keywordsRefresh();
-    if (flag === "--dir" && dir !== undefined && isAbsolute2(dir)) {
-      if (existsSync(join5(dir, "guard-core.js")))
+    if (flag === "--dir" && dir !== undefined && isAbsolute3(dir)) {
+      if (existsSync2(join5(dir, "guard-core.js")))
         return keywordsRefresh(dir);
       process.stderr.write(`guard-core: guard-core.js is not in ${dir}, so no guard would read a list there; nothing written
 `);
