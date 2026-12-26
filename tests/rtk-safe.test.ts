@@ -68,7 +68,8 @@ eq('head -10 ~/.aws/credentials', null);
 
 // ── listings ──────────────────────────────────────────────────────────────────
 eq('ls', 'rtk ls');                  // bare ls is rewritten (matches old behavior)
-eq('ls -la /tmp', 'rtk ls -la /tmp');
+eq('ls -la /tmp', null);        // flags: rtk ls drops columns and ignores the order asked for
+eq('ls /tmp', 'rtk ls /tmp');
 eq('lshw -short', null);             // prefix collision: lshw is not ls
 eq('tree src', 'rtk tree src');
 eq('find . -name "*.ts"', 'rtk find . -name "*.ts"');
@@ -183,7 +184,7 @@ eq('diff -h a.txt b.txt', null);
 eq('git -h status', null);
 eq('find . -h', null);
 // Bundled short flags are NOT the help flag and must keep rewriting.
-eq('ls -lh', 'rtk ls -lh');
+eq('ls -lh', null);             // ls with any flag stays as typed
 eq('grep -rh needle .', 'rtk grep -rh needle .');
 eq('grep -nh needle a.txt b.txt', 'rtk grep -nh needle a.txt b.txt');
 // -h inside a word (a path, a pattern) is not a flag.
