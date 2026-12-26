@@ -10,6 +10,9 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [0.7.3] A killed run no longer stops old copies being removed
 
+Profiles made with the installer get this change when you **run the installer again for each profile**. Updating the
+package alone does not change a profile. For the plugin, update it.
+
 - A lock left by a run that was killed no longer stops old copies of unsaved work from being removed.
 
 ## [0.7.2] `ls` with a flag stays as typed, a `trufflehog` from inside the project is not run
