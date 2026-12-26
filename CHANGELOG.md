@@ -8,6 +8,8 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+- A lock left by a run that was killed no longer stops old copies of unsaved work from being removed.
+
 ## [0.7.2] `ls` with a flag stays as typed, a `trufflehog` from inside the project is not run
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the

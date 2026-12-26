@@ -3950,15 +3950,19 @@ function tidy(git, top, store, { copies = 50, minAgeMs = 7 * 86400000 }) {
           rmSync(join3(folder, f), { recursive: true, force: true });
     };
     old(store, /^index-|\.lock$/);
+    if (existsSync2(join3(store, REFS)))
+      old(join3(store, REFS), /\.lock$/);
     old(dirname2(store), new RegExp(`^${STORE}-`));
   }
   const refs = git(top, ["for-each-ref", "--sort=-refname", "--format=%(refname)", REFS], { store }).split(`
 `).filter(Boolean);
   const before = `${REFS}/${stamp(Date.now() - minAgeMs)}`;
   const gone = refs.filter((ref, i) => i >= copies * 10 || i >= copies && ref < before);
-  if (gone.length)
-    git(top, ["update-ref", "--stdin"], { store, input: gone.map((ref) => `delete ${ref}
+  try {
+    if (gone.length)
+      git(top, ["update-ref", "--stdin"], { store, input: gone.map((ref) => `delete ${ref}
 `).join("") });
+  } catch {}
   if (daily)
     spawn("git", [...QUIET, `--git-dir=${store}`, "prune", "--expire=1.hour.ago"], { cwd: store, detached: true, stdio: "ignore", env: { ...process.env, ...NO_REPO, ...NO_CONFIG } }).on("error", () => {}).unref();
 }
