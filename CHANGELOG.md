@@ -8,6 +8,10 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.3] A killed run no longer stops old copies being removed
+
+- A lock left by a run that was killed no longer stops old copies of unsaved work from being removed.
+
 ## [0.7.2] `ls` with a flag stays as typed, a `trufflehog` from inside the project is not run
 
 Profiles made with the installer get these changes when you **run the installer again for each profile**. Updating the
@@ -620,7 +624,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/akasecurity/aka-claude-tools/compare/v0.6.2...v0.7.0
