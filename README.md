@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/cover-dark.svg">
-  <img src="media/cover-light.svg" alt="claude-tools by AKA Security, the clean slate a fresh Claude Code should start from. Illustration: a vehicle leaves a clean, empty bay at a depot, passes a row of locked credential lockers, and exits through a guarded gate where a van labeled egress is stopped at a lowered barrier." width="100%">
+  <img src="media/cover-light.svg" alt="aka-claude-tools by AKA Security, the clean slate a fresh Claude Code should start from. Illustration: a vehicle leaves a clean, empty bay at a depot, passes a row of locked credential lockers, and exits through a guarded gate where a van labeled egress is stopped at a lowered barrier." width="100%">
 </picture>
 
 <p align="center">
@@ -26,7 +26,7 @@ New to this? Hand the repo to Claude and it sets you up. Comfortable in a termin
 Read every hook first. It's all plain shell and TypeScript, MIT, and the guards scan
 locally: nothing is uploaded to run them.
 
-> Also known as `aka-claude-tools` (the Homebrew formula and CLI name; the npm package is `@akasecurity/claude-tools`). Repo: `akasecurity/aka-claude-tools`. The guard-hooks plugin installs as `aka-claude-tools@akasecurity`.
+> The repository, the Homebrew formula, the CLI and the plugin are all named `aka-claude-tools`. The npm package is `@akasecurity/claude-tools`. The guard-hooks plugin installs as `aka-claude-tools@akasecurity`.
 
 From [akasecurity](https://akasecurity.io) · MIT · needs `jq` + `bun`.
 
@@ -52,7 +52,7 @@ adds the guardrails for the obvious foot-guns:
 
 Nineteen small pieces, eleven on by default and eight opt-in. Each stands alone. Take what you want.
 
-**claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching. It does not detect PII, PHI, or cardholder data. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from claude-tools, detection from ai-tc.
+**aka-claude-tools is safe defaults for the harness; [ai-tc](https://github.com/akasecurity/ai-tc) is the detection engine.** The secret scan here is a shallow fallback — pattern and key-shape matching. It does not detect PII, PHI, or cardholder data. When you need deep content detection with an audit trail, add ai-tc; the installer offers it. **Then choose block or redact for secrets in `/aka:setup`:** by default ai-tc only warns about them. The two compose: posture from aka-claude-tools, detection from ai-tc.
 
 ## Quick start
 
@@ -415,9 +415,9 @@ map of the repo lives at [`llms.txt`](llms.txt).
 
 The AKA tool kits are siblings of each other, one for each coding agent. This one is for Claude Code.
 The others are for [Codex](https://github.com/akasecurity/aka-codex-tools),
-[Pi](https://github.com/akasecurity/aka-pi-tools),
-[OpenCode](https://github.com/akasecurity/aka-opencode-tools) and
-[Antigravity](https://github.com/akasecurity/aka-agy-tools). They hold the guards only.
+[Antigravity](https://github.com/akasecurity/aka-agy-tools),
+[Pi](https://github.com/akasecurity/aka-pi-tools) and
+[OpenCode](https://github.com/akasecurity/aka-opencode-tools). They hold the guards only.
 
 Also in the works is an agent **harness** that drives a disciplined, probe-gated engineering loop inside a profile.
 
