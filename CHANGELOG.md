@@ -8,6 +8,15 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.4] The bun that comes with the npm package has a security fix
+
+The npm package now brings bun 1.4.5 instead of 1.4.2. It includes the fix for a flaw in bun's brotli decoder
+([GHSA-663w-cv8g-jj2p](https://github.com/advisories/GHSA-663w-cv8g-jj2p)), which the status line could meet when it
+asks an outside service for information.
+
+If your hooks run on the bun from the npm package, **update the package**. If they run on your own bun,
+**upgrade it to 1.4.4 or later**.
+
 ## [0.7.3] A killed run no longer stops old copies being removed
 
 Profiles made with the installer get this change when you **run the installer again for each profile**. Updating the

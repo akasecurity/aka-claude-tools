@@ -1,6 +1,6 @@
 {
   "name": "@akasecurity/claude-tools",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "publishConfig": { "access": "public" },
   "description": "Security defaults for Claude Code — clean context, locked-down credentials, guarded egress.",
   "keywords": ["claude", "claude-code", "security", "ai-safety", "mcp", "hooks"],
@@ -29,7 +29,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "bun": "1.4.2"
+    "bun": "1.4.5"
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
