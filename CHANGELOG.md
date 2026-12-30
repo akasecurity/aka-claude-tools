@@ -8,6 +8,31 @@ Pre-1.0: minor versions may carry breaking changes; they are called out below.
 
 ## [Unreleased]
 
+## [0.7.4] The bun that comes with the npm package has a security fix
+
+The npm package now brings bun 1.4.5 instead of 1.4.2. It includes the fix for a flaw in bun's brotli decoder
+([GHSA-663w-cv8g-jj2p](https://github.com/advisories/GHSA-663w-cv8g-jj2p)), which the status line could meet when it
+asks an outside service for information.
+
+Look at the hook commands in your profile's `settings.json` to see which bun they run on.
+
+If the bun path has no `node_modules` in it, it is your own bun: **upgrade it to 1.4.4 or later**.
+
+If the path has `node_modules` in it, it is the package's bun. Update with this command, also if you used `npx`
+before, then run `aka-claude-tools` (not `npx`) again for each profile:
+
+```bash
+npm i -g --allow-scripts=bun @akasecurity/claude-tools@latest
+```
+
+**Keep `--allow-scripts=bun`.** Without it, npm 12 leaves a bun that cannot run, and the hooks stop guarding.
+
+If you also have your own bun, upgrade it to 1.4.4 or later first: `aka-claude-tools` uses your own bun when there is
+one.
+
+If the bun path changed, the old guard entries stay next to the new ones. To remove them, run the installer once
+without the additions that need bun, then again with them. Those guards are off between the two runs.
+
 ## [0.7.3] A killed run no longer stops old copies being removed
 
 Profiles made with the installer get this change when you **run the installer again for each profile**. Updating the
@@ -627,7 +652,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...v0.7.1
