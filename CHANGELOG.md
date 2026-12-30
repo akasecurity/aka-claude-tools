@@ -14,8 +14,17 @@ The npm package now brings bun 1.4.5 instead of 1.4.2. It includes the fix for a
 ([GHSA-663w-cv8g-jj2p](https://github.com/advisories/GHSA-663w-cv8g-jj2p)), which the status line could meet when it
 asks an outside service for information.
 
-If your hooks run on the bun from the npm package, **update the package**. If they run on your own bun,
-**upgrade it to 1.4.4 or later**.
+If your hooks run on your own bun, **upgrade it to 1.4.4 or later**.
+
+If your hooks run on the bun from the npm package (the installer warned you about this), the simplest way is to
+install your own bun 1.4.4 or later and **run the installer again for each profile**. To stay on the package's bun,
+update with the command below, then run the installer again for each profile:
+
+```bash
+npm i -g --allow-scripts=bun @akasecurity/claude-tools@latest
+```
+
+**Keep `--allow-scripts=bun`.** Without it, npm 12 leaves a bun that cannot run, and the hooks stop guarding.
 
 ## [0.7.3] A killed run no longer stops old copies being removed
 
@@ -636,7 +645,8 @@ state before the v0.2.0 public-ready prep.
 Initial internal deployment of the isolated-profile installer, the secure-defaults
 base, and the guard hooks.
 
-[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/akasecurity/aka-claude-tools/compare/v0.7.0...v0.7.1

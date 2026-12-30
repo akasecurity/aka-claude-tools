@@ -4,8 +4,8 @@
 #
 # The plugin (git-subdir source) can't declare dependencies, so its launcher stays
 # fail-open (INACTIVE notice, unchanged). This closes the OTHER channel: the npm
-# package. package.json now carries "bun" in dependencies, pinned to the version
-# matching guard-core's own packageManager pin, so `npm install` always pulls a
+# package. package.json now carries "bun" in dependencies, pinned to an exact
+# version, so `npm install` always pulls a
 # working bun alongside the kit. bin/aka-claude-tools prepends that bundled bun's
 # dir to PATH before exec'ing install.sh whenever no system bun is on PATH, so
 # `command -v bun` inside install.sh (and therefore hook registration) resolves to
