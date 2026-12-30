@@ -27,6 +27,9 @@ npm i -g --allow-scripts=bun @akasecurity/claude-tools@latest
 
 **Keep `--allow-scripts=bun`.** Without it, npm 12 leaves a bun that cannot run, and the hooks stop guarding.
 
+If you also have your own bun, upgrade it to 1.4.4 or later first: `aka-claude-tools` uses your own bun when there is
+one.
+
 If the bun path changed, the old guard entries stay next to the new ones. To remove them, run the installer once
 without the additions that need bun, then again with them. Those guards are off between the two runs.
 
