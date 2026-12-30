@@ -14,17 +14,21 @@ The npm package now brings bun 1.4.5 instead of 1.4.2. It includes the fix for a
 ([GHSA-663w-cv8g-jj2p](https://github.com/advisories/GHSA-663w-cv8g-jj2p)), which the status line could meet when it
 asks an outside service for information.
 
-If your hooks run on your own bun, **upgrade it to 1.4.4 or later**.
+Look at the hook commands in your profile's `settings.json` to see which bun they run on.
 
-If your hooks run on the bun from the npm package (the installer warned you about this), the simplest way is to
-install your own bun 1.4.4 or later and **run the installer again for each profile**. To stay on the package's bun,
-update with the command below, then run the installer again for each profile:
+If the bun path has no `node_modules` in it, it is your own bun: **upgrade it to 1.4.4 or later**.
+
+If the path has `node_modules` in it, it is the package's bun. Update with this command, also if you used `npx`
+before, then run `aka-claude-tools` (not `npx`) again for each profile:
 
 ```bash
 npm i -g --allow-scripts=bun @akasecurity/claude-tools@latest
 ```
 
 **Keep `--allow-scripts=bun`.** Without it, npm 12 leaves a bun that cannot run, and the hooks stop guarding.
+
+If the bun path changed, the old guard entries stay next to the new ones. To remove them, run the installer once
+without the additions that need bun, then again with them. Those guards are off between the two runs.
 
 ## [0.7.3] A killed run no longer stops old copies being removed
 
